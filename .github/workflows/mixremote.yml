@@ -294,7 +294,9 @@ jobs:
         shell: bash
         run: |
           recursos=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features | tr -d '\r')
+          (cd libs/virtual_display/dylib && cargo build --locked --release)
           cargo build --locked --features "$recursos" --lib --release
+          ls target/release/librustdesk.dll target/release/deps/dylib_virtual_display.dll
 
       - name: Compilar o Flutter e juntar os arquivos
         shell: bash

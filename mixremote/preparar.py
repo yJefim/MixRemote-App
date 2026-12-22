@@ -53,6 +53,8 @@ def main():
         (r'(\nOriginalFilename = ")[^"]*(")', f"{interno}.exe"),
         (r'(\nFileDescription = ")[^"]*(")', nome),
     ])
+    # Pasta onde o arquivo único se abre: não pode ser a do RustDesk nem a da outra variante.
+    trocar("libs/portable/src/main.rs", [(r'(const APP_PREFIX: &str = ")[^"]*(")', interno.lower())])
     # Usado pelo workflow para dar nome aos arquivos.
     print(interno)
 

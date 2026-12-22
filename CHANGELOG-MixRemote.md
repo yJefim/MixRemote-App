@@ -2,6 +2,11 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.2.2 (22/12/2026)
+
+- Compila a biblioteca de tela virtual, que faltava para juntar os arquivos.
+- Cada programa se abre em pasta própria, sem apagar a de um RustDesk já usado no computador.
+
 ## beta 0.2.1 (22/12/2026)
 
 - Inclui os PNGs da marca, que faltaram no envio anterior.
