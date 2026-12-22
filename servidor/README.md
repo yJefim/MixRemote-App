@@ -1,0 +1,41 @@
+# Servidor e painel do MixRemote
+
+Instala em um computador Windows, que precisa ficar sempre ligado:
+
+| Parte | Porta | Para quê |
+|---|---|---|
+| hbbs e hbbr (RustDesk oficial 1.1.16) | 21115 a 21117 TCP, 21116 UDP | Achar os computadores e ligar um ao outro |
+| Painel administrativo (`painel/`) | 21114 TCP, só rede local | Empresas, computadores, técnicos e histórico |
+
+## Instalar ou atualizar
+
+Deixe `instalar.bat`, `instalar.ps1` e `mixremote-painel.exe` na mesma pasta e abra o `instalar.bat`. Repetir a instalação mantém a chave e o cadastro.
+
+O painel abre em `http://localhost:21114`, no próprio computador. O primeiro acesso cria o administrador.
+
+## Como o painel recebe os dados
+
+O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a mais é configurado.
+
+- `POST /api/heartbeat`: o Cliente avisa a cada 15 segundos que está ligado (a cada 3 durante uma conexão). A resposta pode pedir para encerrar as conexões.
+- `POST /api/sysinfo`: nome do computador, usuário, Windows, memória e versão.
+- `POST /api/audit/conn`: início e fim de cada conexão.
+- `/tec/entrar`, `/tec/lista`, `/tec/sair`: usados pelo MixRemote Técnico.
+- `/adm/*`: usados pela página do painel. Respondem só a este computador.
+
+## Segurança
+
+- Senhas guardadas com Argon2id; os códigos de entrada ficam no banco só como resumo.
+- Cinco erros de senha bloqueiam por 15 minutos.
+- O primeiro aviso de um computador fixa o identificador dele: outro programa não assume o lugar.
+- Computador novo fica sem empresa e não aparece para os técnicos até o administrador escolher.
+- **Limite atual:** a porta 21114 não usa criptografia. Por isso o firewall só a libera na rede local. Antes de abrir para a internet, é preciso colocar HTTPS.
+- O cadastro fica em `C:\ProgramData\MixRemote Servidor\painel.db`, protegido para administradores. Ele não vai para o GitHub.
+
+## Desenvolver
+
+```
+cd servidor/painel
+cargo build && node --test testes/painel.test.mjs
+estilo/gerar.sh   # depois de mudar classes ou ícones da página
+```

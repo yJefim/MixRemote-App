@@ -1,0 +1,296 @@
+// Página do painel administrativo do MixRemote.
+const $ = (s, em = document) => em.querySelector(s);
+const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const ic = (nome) => `<svg class="i" aria-hidden="true"><use href="/arquivos/icones.svg#${nome}"/></svg>`;
+const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+const iniciais = (nome) => (nome || "?").trim().split(/\s+/).filter((_, i, l) => i === 0 || i === l.length - 1).map((p) => p[0]).join("").toUpperCase();
+const idBonito = (id) => (/^\d+$/.test(id) ? id.replace(/\B(?=(\d{3})+$)/g, " ") : id);
+const nomePc = (c) => c.apelido || c.nome || idBonito(c.id);
+
+let d = null; // dados do servidor
+let pagina = location.hash.slice(1) || "geral";
+let busca = "", filtro = "todos", escolhido = null, historico = null;
+
+async function pedir(acao, corpo) {
+  const r = await fetch(`/adm/${acao}`, { method: "POST", headers: { "x-mixremote": "1" }, body: corpo ? JSON.stringify(corpo) : null });
+  const v = await r.json().catch(() => ({}));
+  if (r.status === 401 && !["entrar", "criar"].includes(acao)) { d = null; entrada(false, "O seu acesso venceu. Entre de novo."); throw null; }
+  if (!r.ok) throw new Error(v.erro || "O painel não respondeu. Tente de novo.");
+  return v;
+}
+let some;
+function avisar(texto) {
+  const a = $("#aviso");
+  a.textContent = texto; a.hidden = false;
+  clearTimeout(some); some = setTimeout(() => (a.hidden = true), 4000);
+}
+
+function quando(t) {
+  if (!t) return "nunca";
+  const s = d.agora - t;
+  if (s < 60) return "agora";
+  if (s < 3600) return `há ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `há ${Math.floor(s / 3600)} h`;
+  return new Date(t * 1000).toLocaleDateString("pt-BR");
+}
+const hora = (t) => new Date(t * 1000).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+function duracao(s) {
+  if (s < 60) return "menos de 1 min";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h} h ${m} min` : `${m} min`;
+}
+
+// ------------------------------------------------------------ entrada
+function entrada(primeira, erro = "") {
+  document.title = "MixRemote · Entrar";
+  $("#raiz").innerHTML = `
+  <main class="min-h-screen grid place-items-center p-lg">
+    <form data-envio="${primeira ? "criar" : "entrar"}" class="cartao rounded-xl w-full max-w-md p-2xl flex flex-col gap-lg">
+      <img src="/arquivos/logo.png" alt="Mix Solução" class="h-16 w-auto self-start">
+      <div class="flex flex-col gap-xs">
+        <h1 class="font-headline text-headline-lg">${primeira ? "Crie o seu acesso de administrador" : "Painel administrativo"}</h1>
+        <p class="text-body-md text-on-surface-variant">${primeira ? "Só você entra aqui. Depois, você cadastra as empresas e os técnicos." : "Entre com o seu usuário de administrador."}</p>
+      </div>
+      ${primeira ? campo("nome", "Seu nome", "", 'required autocomplete="name"') : ""}
+      ${campo("usuario", "Usuário", "", 'required autocomplete="username" autocapitalize="none"')}
+      ${campo("senha", "Senha", "", `required type="password" ${primeira ? 'minlength="10" autocomplete="new-password"' : 'autocomplete="current-password"'}`, primeira ? "Pelo menos 10 caracteres." : "")}
+      <p data-erro role="alert" class="text-body-md text-error" ${erro ? "" : "hidden"}>${esc(erro)}</p>
+      <button class="bt-1">${primeira ? "Criar acesso" : "Entrar"}</button>
+    </form>
+  </main>`;
+  $("form input").focus();
+}
+const campo = (nome, titulo, valor = "", extra = "", ajuda = "") => `
+  <label class="flex flex-col gap-xs text-label-lg">${titulo}
+    <input name="${nome}" value="${esc(valor)}" class="campo" ${extra}>
+    ${ajuda ? `<span class="text-body-sm text-on-surface-variant">${ajuda}</span>` : ""}
+  </label>`;
+
+// ------------------------------------------------------------ estrutura
+const MENU = [["geral", "Visão geral", ic("dashboard")], ["empresas", "Empresas", ic("domain")], ["tecnicos", "Técnicos", ic("support_agent")], ["historico", "Histórico", ic("history")]];
+
+function moldura() {
+  $("#raiz").innerHTML = `
+  <div class="min-h-screen flex flex-col">
+    <header class="h-16 bg-surface-container-lowest border-b border-outline-variant px-xl flex items-center justify-between gap-lg sticky top-0 z-20">
+      <div class="flex items-center gap-xl">
+        <img src="/arquivos/logo.png" alt="Mix Solução" class="h-10 w-auto">
+        <span class="hidden sm:inline-flex items-center px-sm py-xs rounded bg-surface-container rotulo border border-outline-variant">Administração</span>
+      </div>
+      <label class="flex-1 max-w-md relative hidden md:flex items-center">
+        <span class="absolute left-md text-on-surface-variant flex">${ic("search")}</span>
+        <input id="busca" type="search" aria-label="Buscar" placeholder="Buscar máquina, empresa, IP, técnico ou ID..." class="w-full pl-[40px] pr-md py-sm rounded bg-surface-container-low border border-outline-variant text-body-md placeholder:text-on-surface-variant focus:border-primary focus:ring-1 focus:ring-primary">
+      </label>
+      <div class="flex items-center gap-sm">
+        <div class="w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center font-mono text-label-sm">${esc(iniciais(d.nome))}</div>
+        <div class="hidden sm:flex flex-col"><span class="text-title-sm">${esc(d.nome)}</span><span class="text-body-sm text-on-surface-variant">Administrador</span></div>
+        <button type="button" data-acao="sair" class="bt-2 !px-sm ml-sm" aria-label="Sair" title="Sair">${ic("logout")}</button>
+      </div>
+    </header>
+    <div class="flex-1 flex flex-col lg:flex-row">
+      <aside class="lg:w-60 shrink-0 bg-surface-container-lowest border-b lg:border-b-0 lg:border-r border-outline-variant p-lg flex lg:flex-col justify-between gap-lg overflow-x-auto">
+        <nav id="menu" aria-label="Menu" class="flex lg:flex-col gap-xs"></nav>
+        <div class="hidden lg:flex bg-surface-container-low border border-outline-variant rounded-md p-md flex-col gap-xs">
+          <span class="rotulo !text-secondary">Servidor ligado</span>
+          <span class="text-body-sm text-on-surface-variant">Painel ${esc(d.versao)} · neste computador</span>
+        </div>
+      </aside>
+      <main id="miolo" class="flex-1 p-xl flex flex-col gap-xl min-w-0"></main>
+    </div>
+  </div>`;
+  $("#busca").value = busca;
+}
+
+function desenhar() {
+  document.title = "MixRemote · Administração";
+  $("#menu").innerHTML = `<span class="px-md py-xs rotulo hidden lg:block">Controle central</span>` + MENU.map(([k, nome, icone]) => `
+    <a href="#${k}" ${k === pagina ? 'aria-current="page"' : ""} class="flex items-center gap-md px-md py-sm rounded text-label-lg whitespace-nowrap ${k === pagina ? "bg-surface-container text-primary border border-outline-variant" : "border border-transparent text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"}">${icone}<span>${nome}</span></a>`).join("");
+  const foco = document.activeElement?.id;
+  $("#miolo").innerHTML = ({ geral, empresas, tecnicos, historico: telaHistorico })[pagina]();
+  if (foco && foco !== "busca") document.getElementById(foco)?.focus();
+}
+const topo = (titulo, texto, botoes = "") => `
+  <div class="flex flex-wrap items-center justify-between gap-lg">
+    <div class="flex flex-col gap-xs"><h1 class="font-headline text-headline-lg">${titulo}</h1><p class="text-body-md text-on-surface-variant">${texto}</p></div>
+    <div class="flex items-center gap-sm">${botoes}</div>
+  </div>`;
+const vazio = (texto, botao = "") => `<div class="cartao p-2xl flex flex-col items-center gap-lg text-center"><p class="text-body-md text-on-surface-variant max-w-md">${texto}</p>${botao}</div>`;
+const tabela = (colunas, linhas) => `<div class="bg-surface-container-lowest border border-outline-variant rounded-md overflow-x-auto"><table class="w-full text-left border-collapse">
+  <thead class="bg-surface-container-low border-b border-outline-variant"><tr>${colunas.map((c, i) => `<th scope="col" class="px-md py-md ${c === "Ação" && i ? "text-right" : ""}"><span class="rotulo">${c}</span></th>`).join("")}</tr></thead>
+  <tbody class="divide-y divide-outline-variant">${linhas.join("")}</tbody></table></div>`;
+const duas = (a, b, classe = "text-body-sm text-on-surface-variant") => `<div class="flex flex-col"><span class="text-title-sm">${a}</span><span class="${classe}">${b}</span></div>`;
+
+const empresaDe = (c) => d.empresas.find((e) => e.id === c.empresa);
+const selo = (c) => (c.tecnico !== null ? '<span class="selo selo-az">Em sessão</span>' : c.ligado ? '<span class="selo selo-ok">Online</span>' : c.visto ? '<span class="selo selo-no">Offline</span>' : '<span class="selo selo-at">Aguardando</span>');
+const casa = (...t) => t.join(" ").toLocaleLowerCase("pt-BR").includes(busca.toLocaleLowerCase("pt-BR").trim());
+
+// ------------------------------------------------------------ visão geral
+function geral() {
+  const todos = d.computadores, sessoes = todos.filter((c) => c.tecnico !== null);
+  const novos = todos.filter((c) => !c.empresa);
+  const FILTROS = [["todos", "Todos", () => true], ["ligados", "Online", (c) => c.ligado], ["sessao", "Em sessão", (c) => c.tecnico !== null], ["novos", "Sem empresa", (c) => !c.empresa], ["desligados", "Offline", (c) => !c.ligado]];
+  const lista = todos.filter(FILTROS.find((f) => f[0] === filtro)[2])
+    .filter((c) => casa(nomePc(c), c.nome, c.id, idBonito(c.id), c.ip, c.usuario, c.tecnico ?? "", empresaDe(c)?.nome ?? ""));
+  if (!lista.some((c) => c.id === escolhido)) escolhido = lista[0]?.id ?? null;
+  const kpi = (nome, icone, n, texto, cor = "text-on-surface-variant") => `
+    <article class="cartao p-lg flex flex-col justify-between gap-sm"><header class="flex items-center justify-between gap-sm"><span class="rotulo">${nome}</span><span class="text-primary flex">${icone}</span></header>
+    <div class="flex items-baseline justify-between gap-sm"><p class="font-headline text-display-lg tabular-nums">${n}</p><span class="text-body-sm ${cor}">${texto}</span></div></article>`;
+  return topo("Empresas e computadores", "Acompanhe os computadores dos clientes e os atendimentos em andamento.", `
+      <button type="button" data-acao="novo-computador" class="bt-2">${ic("add_to_queue")}Adicionar pelo ID</button>
+      <button type="button" data-acao="nova-empresa" class="bt-1">${ic("add_circle")}Nova empresa</button>`) + `
+  <section aria-label="Resumo" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-lg">
+    ${kpi("Máquinas online", ic("computer"), todos.filter((c) => c.ligado).length, `de ${plural(todos.length, "cadastrada", "cadastradas")}`, "text-secondary")}
+    ${kpi("Sessões ativas", ic("cast_connected"), sessoes.length, sessoes.length ? "acompanhe na lista" : "nenhuma agora")}
+    ${kpi("Empresas", ic("domain"), d.empresas.length, novos.length ? `${plural(novos.length, "máquina", "máquinas")} sem empresa` : "tudo organizado", novos.length ? "text-warning" : "text-success")}
+    ${kpi("Técnicos", ic("support_agent"), d.usuarios.filter((u) => u.ativo).length, "com acesso")}
+  </section>` + (todos.length ? `
+  <div class="grid grid-cols-1 xl:grid-cols-12 gap-xl items-start">
+    <section class="xl:col-span-8 flex flex-col gap-md min-w-0">
+      <div class="flex flex-wrap items-center gap-sm">${FILTROS.map(([k, nome, f]) => `<button type="button" id="f-${k}" data-acao="filtrar" data-id="${k}" aria-pressed="${filtro === k}" class="bt-p ${filtro === k ? "bg-primary text-on-primary" : "bg-surface-container-lowest border border-outline-variant text-on-surface-variant hover:text-on-surface"}">${nome} (${todos.filter(f).length})</button>`).join("")}
+        <span class="ml-auto text-body-sm text-on-surface-variant">Clique em uma linha para ver mais</span></div>
+      ${lista.length ? tabela(["Dispositivo", "Empresa / IP", "Status", "Último sinal", "Ação"], lista.map((c) => `
+        <tr data-acao="escolher" data-id="${esc(c.id)}" class="cursor-pointer hover:bg-surface-container-low ${c.id === escolhido ? "bg-surface-container-low" : ""}">
+          <td class="px-md py-md">${duas(esc(nomePc(c)), `ID ${esc(idBonito(c.id))}`, "text-body-sm text-on-surface-variant tabular-nums")}</td>
+          <td class="px-md py-md"><div class="flex flex-col"><span class="text-body-sm ${c.empresa ? "" : "text-warning"}">${esc(empresaDe(c)?.nome ?? "Escolha a empresa")}</span><span class="font-mono text-mono-md text-on-surface-variant">${esc(c.ip || "—")}</span></div></td>
+          <td class="px-md py-md">${selo(c)}</td>
+          <td class="px-md py-md font-mono text-mono-md whitespace-nowrap">${quando(c.visto)}</td>
+          <td class="px-md py-md text-right"><button type="button" id="e-${esc(c.id)}" data-acao="editar-computador" data-id="${esc(c.id)}" class="bt-p ${c.empresa ? "border border-outline-variant hover:bg-surface-container-low" : "bg-primary text-on-primary hover:bg-primary-container"}">${c.empresa ? "Editar" : "Organizar"}</button></td>
+        </tr>`)) : vazio("Nenhum computador encontrado com essa busca ou filtro.")}
+    </section>
+    ${inspetor(todos.find((c) => c.id === escolhido))}
+  </div>` : vazio("Os computadores aparecem aqui sozinhos, poucos segundos depois de instalar o MixRemote Cliente neles. Você também pode adicionar um pelo ID."));
+}
+function inspetor(c) {
+  if (!c) return "";
+  const caixa = (nome, valor, larga) => `<div class="${larga ? "col-span-2" : ""} bg-surface-container-low rounded p-md flex flex-col gap-xs min-w-0"><dt class="rotulo">${nome}</dt><dd class="${larga ? "text-body-md" : "font-mono text-mono-md"} break-words">${esc(valor || "—")}</dd></div>`;
+  return `<aside aria-label="Computador escolhido" class="xl:col-span-4 cartao p-xl flex flex-col gap-lg min-w-0">
+    <header class="flex items-start justify-between gap-md pb-md border-b border-outline-variant"><div class="flex flex-col gap-xs min-w-0">
+      <span class="rotulo !text-primary">Dispositivo</span><h2 class="font-headline text-headline-md break-words">${esc(nomePc(c))}</h2><span class="text-body-sm text-on-surface-variant">${esc(c.sistema.replace(/^[^/]* \/ /, "") || "Ainda não enviou os dados")}</span></div><span class="text-primary flex">${ic("dns")}</span></header>
+    <dl class="grid grid-cols-2 gap-md">${caixa("Endereço IP", c.ip)}${caixa("Último sinal", quando(c.visto))}${caixa("Empresa", empresaDe(c)?.nome ?? "Sem empresa", 1)}
+      ${caixa("Nome no Windows", [c.nome, c.usuario].filter(Boolean).join(" · "), 1)}${caixa("Memória", c.memoria)}${caixa("Programa", c.versao)}
+      ${c.tecnico !== null ? caixa("Técnico conectado", c.tecnico || "Sem identificação", 1) : ""}</dl>
+    <footer class="flex flex-col gap-sm pt-md border-t border-outline-variant">
+      <button type="button" data-acao="editar-computador" data-id="${esc(c.id)}" class="bt-1">${ic("edit")}Nome e empresa</button>
+      ${c.tecnico !== null ? `<button type="button" data-acao="encerrar" data-id="${esc(c.id)}" class="bt-x">Encerrar sessão ativa</button>` : ""}
+      <button type="button" data-acao="apagar-computador" data-id="${esc(c.id)}" class="bt-2">Remover do painel</button>
+    </footer></aside>`;
+}
+
+// ------------------------------------------------------------ outras telas
+function empresas() {
+  const lista = d.empresas.filter((e) => casa(e.nome, e.observacao));
+  const botao = `<button type="button" data-acao="nova-empresa" class="bt-1">${ic("add_circle")}Nova empresa</button>`;
+  return topo("Empresas", "Aparecem no menu do MixRemote Técnico para toda a equipe.", d.empresas.length ? botao : "") + (lista.length ? tabela(["Empresa", "Computadores", "Online", "Ação"], lista.map((e) => {
+    const l = d.computadores.filter((c) => c.empresa === e.id);
+    return `<tr><td class="px-md py-md">${duas(esc(e.nome), esc(e.observacao))}</td><td class="px-md py-md font-mono text-mono-md">${l.length}</td><td class="px-md py-md font-mono text-mono-md">${l.filter((c) => c.ligado).length}</td>
+      <td class="px-md py-md text-right whitespace-nowrap"><button type="button" id="ee-${e.id}" data-acao="editar-empresa" data-id="${e.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
+      <button type="button" data-acao="apagar-empresa" data-id="${e.id}" class="bt-p text-error hover:bg-error-container">Apagar</button></td></tr>`;
+  })) : d.empresas.length ? vazio("Nenhuma empresa encontrada com essa busca.") : vazio("Cadastre a primeira empresa. Depois, escolha a empresa de cada computador na Visão geral.", botao));
+}
+function tecnicos() {
+  const lista = d.usuarios.filter((u) => casa(u.nome, u.usuario));
+  return topo("Técnicos", "Quem está aqui entra no MixRemote Técnico e vê as empresas.", `<button type="button" data-acao="novo-tecnico" class="bt-1">${ic("add_circle")}Novo técnico</button>`) + tabela(["Nome", "Acesso", "Última atividade", "Ação"], lista.map((u) => `
+    <tr><td class="px-md py-md">${duas(esc(u.nome), esc(u.usuario))}</td><td class="px-md py-md">${u.adm ? '<span class="selo selo-az">Administrador</span>' : u.ativo ? '<span class="selo selo-ok">Técnico</span>' : '<span class="selo selo-no">Desativado</span>'}</td><td class="px-md py-md font-mono text-mono-md">${quando(u.visto)}</td>
+      <td class="px-md py-md text-right whitespace-nowrap"><button type="button" id="et-${u.id}" data-acao="editar-tecnico" data-id="${u.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
+      ${u.id === d.eu ? "" : `<button type="button" data-acao="apagar-tecnico" data-id="${u.id}" class="bt-p text-error hover:bg-error-container">Apagar</button>`}</td></tr>`));
+}
+const TIPOS = ["Tela", "Arquivos", "Túnel", "Câmera", "Terminal"];
+function telaHistorico() {
+  if (!historico) { pedir("historico").then((h) => { historico = h; desenhar(); }, avisarErro); return topo("Histórico", "Carregando..."); }
+  const lista = historico.filter((h) => casa(h.nome, h.empresa ?? "", h.tecnico));
+  return topo("Histórico", "As 500 conexões mais recentes. A tela do cliente não é gravada.") + (lista.length ? tabela(["Início", "Técnico", "Computador", "Tipo", "Duração"], lista.map((h) => `
+    <tr><td class="px-md py-md font-mono text-mono-md whitespace-nowrap">${hora(h.inicio)}</td><td class="px-md py-md text-title-sm">${esc(h.tecnico || "Sem identificação")}</td>
+    <td class="px-md py-md">${duas(esc(h.nome), esc(h.empresa ?? "Sem empresa"))}</td><td class="px-md py-md text-body-md">${TIPOS[h.tipo] ?? "Outro"}</td>
+    <td class="px-md py-md text-body-md">${h.fim ? duracao(h.fim - h.inicio) : '<span class="selo selo-az">Em andamento</span>'}</td></tr>`)) : vazio("Nenhuma conexão registrada ainda."));
+}
+
+// ------------------------------------------------------------ janelas
+function abrir(titulo, corpo, envio, botao, perigo) {
+  const j = $("#janela");
+  j.innerHTML = `<form data-envio="${envio}" class="p-xl flex flex-col gap-lg"><h2 class="font-headline text-headline-md">${titulo}</h2>${corpo}
+    <p data-erro role="alert" hidden class="text-body-md text-error"></p>
+    <footer class="flex justify-end gap-md pt-lg border-t border-outline-variant"><button type="button" data-acao="fechar" class="bt-2">Cancelar</button><button class="${perigo ? "bt-x" : "bt-1"}">${botao}</button></footer></form>`;
+  j.showModal();
+  ($("input:not([type=hidden]),select", j) ?? $("[data-acao=fechar]", j)).focus();
+}
+const oculto = (id) => `<input type="hidden" name="id" value="${esc(id)}">`;
+const texto = (t) => `<p class="text-body-md text-on-surface-variant">${t}</p>`;
+function janelaEmpresa(e) {
+  abrir(e ? "Editar empresa" : "Nova empresa", (e ? oculto(e.id) : "") + campo("nome", "Nome da empresa", e?.nome, 'required maxlength="80"') + campo("observacao", "Observação (opcional)", e?.observacao, 'maxlength="400"'), "empresa", "Salvar");
+}
+function janelaComputador(c) {
+  abrir(c ? "Nome e empresa" : "Adicionar pelo ID", (c ? oculto(c.id) : campo("id", "ID do computador", "", 'required inputmode="numeric"', "É o número grande que aparece no MixRemote Cliente.") + '<input type="hidden" name="novo" value="1">')
+    + campo("apelido", "Nome para a equipe", c?.apelido, `maxlength="80" placeholder="${esc(c?.nome || "Ex.: Caixa 02")}"`)
+    + `<label class="flex flex-col gap-xs text-label-lg">Empresa<select name="empresa" class="campo"><option value="">Sem empresa</option>${d.empresas.map((e) => `<option value="${e.id}" ${e.id === c?.empresa ? "selected" : ""}>${esc(e.nome)}</option>`).join("")}</select>
+      <span class="text-body-sm text-on-surface-variant">${d.empresas.length ? "Sem empresa, o computador não aparece para os técnicos." : "Cadastre uma empresa antes, em Empresas."}</span></label>`, "computador", "Salvar");
+}
+function janelaTecnico(u) {
+  abrir(u ? "Editar técnico" : "Novo técnico", (u ? oculto(u.id) : "") + campo("nome", "Nome", u?.nome, 'required maxlength="60" autocomplete="off"', "É o nome que o cliente vê durante o atendimento.")
+    + campo("usuario", "Usuário", u?.usuario, 'required maxlength="60" autocomplete="off" autocapitalize="none"')
+    + campo("senha", u ? "Nova senha (opcional)" : "Senha", "", `type="password" minlength="10" autocomplete="new-password" ${u ? "" : "required"}`, "Pelo menos 10 caracteres.")
+    + (u && u.id !== d.eu ? `<label class="flex items-center gap-sm text-body-md"><input type="checkbox" name="ativo" ${u.ativo ? "checked" : ""} class="rounded border-outline-variant text-primary focus:ring-primary">Pode entrar no MixRemote Técnico</label>` : '<input type="hidden" name="ativo" value="on">'), "usuario", "Salvar");
+}
+
+const achar = (lista, id) => lista.find((x) => String(x.id) === id);
+const ACOES = {
+  fechar: () => $("#janela").close(),
+  sair: async () => { await pedir("sair"); d = null; entrada(false); },
+  filtrar: (id) => { filtro = id; desenhar(); },
+  escolher: (id) => { escolhido = id; desenhar(); },
+  "nova-empresa": () => janelaEmpresa(), "editar-empresa": (id) => janelaEmpresa(achar(d.empresas, id)),
+  "novo-computador": () => janelaComputador(), "editar-computador": (id) => janelaComputador(achar(d.computadores, id)),
+  "novo-tecnico": () => janelaTecnico(), "editar-tecnico": (id) => janelaTecnico(achar(d.usuarios, id)),
+  "apagar-empresa": (id) => abrir("Apagar empresa", oculto(id) + texto(`<strong>${esc(achar(d.empresas, id).nome)}</strong> sai do menu dos técnicos. Os computadores dela não são apagados: ficam sem empresa.`), "empresa-apagar", "Apagar empresa", 1),
+  "apagar-computador": (id) => abrir("Remover do painel", oculto(id) + texto(`O histórico de <strong>${esc(nomePc(achar(d.computadores, id)))}</strong> também é apagado. Se o MixRemote Cliente continuar instalado, o computador volta a aparecer sem empresa.`), "computador-apagar", "Remover", 1),
+  "apagar-tecnico": (id) => abrir("Apagar técnico", oculto(id) + texto(`<strong>${esc(achar(d.usuarios, id).nome)}</strong> perde o acesso às empresas na hora. O histórico de atendimentos continua.`), "usuario-apagar", "Apagar técnico", 1),
+  encerrar: (id) => abrir("Encerrar sessão", oculto(id) + texto(`O técnico é desconectado de <strong>${esc(nomePc(achar(d.computadores, id)))}</strong> em até 5 segundos.`), "encerrar", "Encerrar sessão", 1),
+};
+function avisarErro(e) { if (e) avisar(e.message); }
+
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-acao]");
+  if (!b) return;
+  const r = ACOES[b.dataset.acao]?.(b.dataset.id);
+  r?.catch?.(avisarErro);
+});
+document.addEventListener("input", (ev) => { if (ev.target.id === "busca") { busca = ev.target.value; desenhar(); } });
+document.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, envio = f.dataset.envio, v = Object.fromEntries(new FormData(f));
+  const botao = $("button:not([type=button])", f), erro = $("[data-erro]", f);
+  if (envio.startsWith("computador") || envio === "encerrar") v.id = v.id.replace(/\s/g, ""); else if (v.id) v.id = Number(v.id);
+  if (envio === "computador") { v.empresa = v.empresa ? Number(v.empresa) : null; v.novo = v.novo === "1"; }
+  if (envio === "usuario") v.ativo = v.ativo === "on";
+  botao.disabled = true; erro.hidden = true;
+  try {
+    await pedir(envio, v);
+    if (envio === "entrar" || envio === "criar") return await comecar();
+    $("#janela").close();
+    await atualizar(true);
+    avisar({ encerrar: "Pedido enviado ao computador." }[envio] ?? "Salvo.");
+  } catch (e) {
+    if (e) { erro.textContent = e.message; erro.hidden = false; }
+  } finally { botao.disabled = false; }
+});
+addEventListener("hashchange", () => {
+  pagina = MENU.some((m) => m[0] === location.hash.slice(1)) ? location.hash.slice(1) : "geral";
+  historico = null;
+  if (d) desenhar();
+});
+
+let antes = "";
+async function atualizar(forcar) {
+  const novo = await pedir("tudo");
+  d = novo;
+  // Redesenha só quando algo mudou ou quando os horários precisam andar.
+  const agora = JSON.stringify({ ...novo, agora: Math.floor(novo.agora / 60) });
+  if (forcar || agora !== antes) { antes = agora; if ($("#miolo")) desenhar(); }
+}
+async function comecar() {
+  d = await pedir("tudo");
+  if (!MENU.some((m) => m[0] === pagina)) pagina = "geral";
+  moldura(); desenhar();
+}
+setInterval(() => { if (d && !document.hidden && !$("#janela").open) atualizar().catch(() => {}); }, 5000);
+
+pedir("estado").then((e) => (e.nome ? comecar() : entrada(e.primeira)), (e) => entrada(false, e?.message));

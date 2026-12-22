@@ -160,6 +160,7 @@ flutter:
   # To add assets to your application, add an assets section, like this:
   assets:
     - assets/
+    - assets/mix/
 
   fonts:
     - family: GestureIcons
@@ -180,6 +181,23 @@ flutter:
     - family: More
       fonts:
         - asset: assets/more.ttf
+    - family: Alata
+      fonts:
+        - asset: assets/mix/Alata.ttf
+    - family: InstrumentSans
+      fonts:
+        - asset: assets/mix/InstrumentSans-400.ttf
+          weight: 400
+        - asset: assets/mix/InstrumentSans-500.ttf
+          weight: 500
+        - asset: assets/mix/InstrumentSans-600.ttf
+          weight: 600
+    - family: SplineSansMono
+      fonts:
+        - asset: assets/mix/SplineSansMono-500.ttf
+          weight: 500
+        - asset: assets/mix/SplineSansMono-600.ttf
+          weight: 600
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/assets-and-images/#resolution-aware.

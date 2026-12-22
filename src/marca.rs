@@ -1,7 +1,7 @@
 //! Marca e configuração fixa do MixRemote. É a única diferença de comportamento em relação ao RustDesk.
 //! Chamado no começo de `load_custom_client`, antes de qualquer leitura de configuração.
 use base::config::keys;
-use hbb_common::config::{keys::OPTION_DIRECT_SERVER, APP_NAME, DEFAULT_SETTINGS, HARD_SETTINGS, OVERWRITE_SETTINGS};
+use hbb_common::config::{keys::OPTION_DIRECT_SERVER, APP_NAME, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS, HARD_SETTINGS, OVERWRITE_SETTINGS};
 
 /// `tecnico` só inicia conexões; `cliente` só recebe.
 const VARIANTE: &str = env!("MIXREMOTE_VARIANTE", "defina MIXREMOTE_VARIANTE=tecnico ou cliente");
@@ -34,6 +34,8 @@ pub fn configurar() {
         mapa.insert(k.to_owned(), v.to_owned());
     }
     drop(mapa);
+    // As telas da Mix Solução são claras; o resto do programa acompanha.
+    DEFAULT_LOCAL_SETTINGS.write().unwrap().insert("theme".to_owned(), "light".to_owned());
 
     // Decisão da empresa: a tela do cliente não é gravada e o aviso de conexão não se esconde.
     let mut fixos = OVERWRITE_SETTINGS.write().unwrap();

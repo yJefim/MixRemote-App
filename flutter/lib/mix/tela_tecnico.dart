@@ -1,0 +1,554 @@
+// Tela inicial do MixRemote Técnico. Só desenha: os dados e as ações vêm de tecnico.dart.
+import 'package:flutter/material.dart';
+import 'estilo.dart';
+
+enum Estado { online, sessao, offline, aguardando }
+
+class Empresa {
+  final int id;
+  final String nome;
+  const Empresa(this.id, this.nome);
+}
+
+class Pc {
+  final String id, nome, ip, sistema, usuario;
+  final int? empresa;
+  final String empresaNome;
+
+  /// Segundos desde o último sinal. Vazio quando o painel não conhece o computador.
+  final int? visto;
+  final Estado estado;
+  final String? tecnico;
+  const Pc(
+      {required this.id,
+      required this.nome,
+      this.ip = '',
+      this.sistema = '',
+      this.usuario = '',
+      this.empresa,
+      this.empresaNome = '',
+      this.visto,
+      this.estado = Estado.aguardando,
+      this.tecnico});
+}
+
+class DadosTecnico {
+  /// Vazio enquanto o técnico não entrou.
+  final String? tecnico;
+
+  /// O endereço do servidor já foi informado nas configurações.
+  final bool temServidor;
+  final String? aviso;
+  final List<Empresa> empresas;
+  final List<Pc> pcs;
+  final List<String> recentes;
+  final Set<String> favoritos;
+
+  /// Tempo de resposta do servidor em milissegundos. Vazio: não respondeu.
+  final int? latencia;
+  final bool instalado;
+  final String versao;
+  const DadosTecnico(
+      {this.tecnico,
+      this.temServidor = true,
+      this.aviso,
+      this.empresas = const [],
+      this.pcs = const [],
+      this.recentes = const [],
+      this.favoritos = const {},
+      this.latencia,
+      this.instalado = true,
+      this.versao = ''});
+}
+
+class AcoesTecnico {
+  final void Function(String id, {bool arquivos}) conectar;
+  final void Function(String id) favoritar;
+  final VoidCallback entrar, sair, configurar, configurarServidor, instalar, porId;
+  const AcoesTecnico(
+      {required this.conectar,
+      required this.favoritar,
+      required this.entrar,
+      required this.sair,
+      required this.configurar,
+      required this.configurarServidor,
+      required this.instalar,
+      required this.porId});
+}
+
+class TelaTecnico extends StatefulWidget {
+  final DadosTecnico dados;
+  final AcoesTecnico acoes;
+  const TelaTecnico({super.key, required this.dados, required this.acoes});
+  @override
+  State<TelaTecnico> createState() => _TelaTecnicoState();
+}
+
+class _TelaTecnicoState extends State<TelaTecnico> {
+  String menu = 'todos', filtro = 'todos', busca = '';
+  String? escolhido;
+  DadosTecnico get d => widget.dados;
+  AcoesTecnico get a => widget.acoes;
+
+  List<Pc> _doMenu(String m) {
+    if (m == 'recentes') {
+      final porId = {for (final p in d.pcs) p.id: p};
+      return [
+        for (final id in d.recentes)
+          if (porId[id] != null) porId[id]!
+      ];
+    }
+    if (m == 'favoritos') return d.pcs.where((p) => d.favoritos.contains(p.id)).toList();
+    if (m.startsWith('e')) return d.pcs.where((p) => 'e${p.empresa}' == m).toList();
+    return d.pcs;
+  }
+
+  static bool _passa(Pc p, String f) => switch (f) {
+        'online' => p.estado == Estado.online || p.estado == Estado.sessao,
+        'sessao' => p.estado == Estado.sessao,
+        'offline' => p.estado == Estado.offline || p.estado == Estado.aguardando,
+        _ => true,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    // Empresa apagada no painel enquanto estava aberta aqui.
+    if (menu.startsWith('e') && !d.empresas.any((e) => 'e${e.id}' == menu)) menu = 'todos';
+    return Theme(
+        data: Mix.tema(context),
+        child: Material(
+            color: Mix.fundo,
+            child: LayoutBuilder(builder: (context, t) {
+              final largo = t.maxWidth >= 1180;
+              return Column(children: [
+                _topo(t.maxWidth),
+                Expanded(
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  _lateral(t.maxWidth >= 980 ? 240 : 200),
+                  Expanded(child: FundoPontilhado(child: _miolo(largo))),
+                ])),
+              ]);
+            })));
+  }
+
+  // ---------------------------------------------------------------- topo e menu
+  Widget _topo(double largura) => Container(
+      height: 64,
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      decoration:
+          const BoxDecoration(color: Mix.branco, border: Border(bottom: BorderSide(color: Mix.linha))),
+      child: Row(children: [
+        const Marca(),
+        const SizedBox(width: 20),
+        const Etiqueta('Técnico'),
+        const SizedBox(width: 24),
+        Expanded(
+            child: Center(
+                child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 448),
+                    child: TextField(
+                        style: Mix.corpo(14),
+                        onChanged: (v) => setState(() => busca = v),
+                        onSubmitted: (v) {
+                          final id = v.replaceAll(' ', '');
+                          if (RegExp(r'^\d{7,}$').hasMatch(id)) a.conectar(id);
+                        },
+                        decoration: campo(
+                            largura >= 1000 ? 'Buscar máquina, empresa, IP ou ID...' : 'Buscar...',
+                            antes: const Icon(Icons.search, size: 19, color: Mix.suave)))))),
+        const SizedBox(width: 24),
+        BotaoIcone(Icons.settings_outlined, 'Configurações', aoClicar: a.configurar),
+        const SizedBox(width: 12),
+        Container(width: 1, height: 36, color: Mix.linha),
+        const SizedBox(width: 12),
+        if (d.tecnico == null)
+          Botao('Entrar', icone: Icons.login, aoClicar: a.entrar)
+        else ...[
+          Avatar(d.tecnico!),
+          if (largura >= 1000) ...[
+            const SizedBox(width: 8),
+            ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 150),
+                child: _duas(d.tecnico!, 'Técnico')),
+          ],
+          const SizedBox(width: 8),
+          BotaoIcone(Icons.logout, 'Sair', aoClicar: a.sair),
+        ],
+      ]));
+
+  Widget _lateral(double largura) {
+    Widget item(String chave, String nome, IconData icone, [int? quantos]) {
+      final ativo = menu == chave;
+      final cor = ativo ? Mix.primaria : Mix.suave;
+      return Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Material(
+              color: ativo ? Mix.media : Colors.transparent,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  side: BorderSide(color: ativo ? Mix.linha : Colors.transparent)),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                  hoverColor: Mix.baixa,
+                  onTap: () => setState(() {
+                        menu = chave;
+                        filtro = 'todos';
+                      }),
+                  child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      child: Row(children: [
+                        Icon(icone, size: 18, color: cor),
+                        const SizedBox(width: 12),
+                        Expanded(
+                            child: Text(nome,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Mix.corpo(14, cor: cor, peso: FontWeight.w500))),
+                        if (quantos != null) Text('$quantos', style: Mix.mono(12, cor: cor)),
+                      ])))));
+    }
+
+    return Container(
+        width: largura,
+        padding: const EdgeInsets.all(16),
+        decoration:
+            const BoxDecoration(color: Mix.branco, border: Border(right: BorderSide(color: Mix.linha))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Expanded(
+              child: ListView(children: [
+            const Padding(padding: EdgeInsets.fromLTRB(12, 4, 12, 8), child: Rotulo('Atendimento')),
+            item('todos', 'Visão geral', Icons.dashboard_outlined),
+            item('recentes', 'Recentes', Icons.history),
+            item('favoritos', 'Favoritos', Icons.star_outline),
+            const Padding(padding: EdgeInsets.fromLTRB(12, 16, 12, 8), child: Rotulo('Empresas')),
+            if (d.tecnico == null)
+              Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text('Entre com o seu usuário para ver as empresas.',
+                      style: Mix.corpo(12, cor: Mix.suave, altura: 1.5)))
+            else if (d.empresas.isEmpty)
+              Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text('Nenhuma empresa cadastrada no painel ainda.',
+                      style: Mix.corpo(12, cor: Mix.suave, altura: 1.5))),
+            for (final e in d.empresas)
+              item('e${e.id}', e.nome, Icons.domain, d.pcs.where((p) => p.empresa == e.id).length),
+          ])),
+          const SizedBox(height: 12),
+          if (!d.instalado) ...[
+            Botao('Instalar', icone: Icons.download, tipo: TipoBotao.secundario, aoClicar: a.instalar),
+            const SizedBox(height: 12),
+          ],
+          _servidor(),
+          const SizedBox(height: 8),
+          Text('MixRemote ${d.versao} · Baseado no RustDesk',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Mix.corpo(11, cor: Mix.suave)),
+        ]));
+  }
+
+  Widget _servidor() {
+    final (titulo, texto, cor) = !d.temServidor
+        ? ('Sem servidor', 'Informe o endereço do servidor', Mix.alerta)
+        : d.latencia == null
+            ? ('Sem resposta', 'O servidor não respondeu', Mix.erro)
+            : ('Servidor ligado', 'Resposta em ${d.latencia} ms', Mix.secundaria);
+    return Material(
+        color: Mix.baixa,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8), side: const BorderSide(color: Mix.linha)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+            onTap: d.temServidor && d.latencia != null ? null : a.configurarServidor,
+            child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Rotulo(titulo, cor: cor),
+                  const SizedBox(height: 4),
+                  Text(texto,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Mix.corpo(12, cor: Mix.suave)),
+                ]))));
+  }
+
+  // ---------------------------------------------------------------- área principal
+  Widget _miolo(bool largo) {
+    final base = _doMenu(menu);
+    final termo = busca.trim().toLowerCase();
+    final lista = base
+        .where((p) => _passa(p, filtro))
+        .where((p) =>
+            termo.isEmpty ||
+            [p.nome, p.id, idBonito(p.id), p.ip, p.usuario, p.empresaNome, p.tecnico ?? '']
+                .any((x) => x.toLowerCase().contains(termo)))
+        .toList();
+    final pc = lista.where((p) => p.id == escolhido).firstOrNull ?? lista.firstOrNull;
+    final (titulo, texto) = switch (menu) {
+      'todos' => ('Atendimento remoto', 'Escolha uma empresa ou um computador para iniciar o suporte.'),
+      'recentes' => ('Recentes', 'Os computadores que você acessou por último.'),
+      'favoritos' => ('Favoritos', 'Os computadores que você marcou com a estrela.'),
+      _ => (
+          d.empresas.firstWhere((e) => 'e${e.id}' == menu).nome,
+          'Computadores cadastrados nesta empresa.'
+        ),
+    };
+    final tabela = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      _filtros(base),
+      const SizedBox(height: 12),
+      lista.isEmpty ? _vazio(base.isEmpty, termo) : _tabela(lista, pc, largo),
+    ]);
+    return ListView(padding: const EdgeInsets.all(24), children: [
+      Row(children: [
+        Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(titulo, maxLines: 1, overflow: TextOverflow.ellipsis, style: Mix.titulo(24)),
+          const SizedBox(height: 4),
+          Text(texto, maxLines: 2, overflow: TextOverflow.ellipsis, style: Mix.corpo(14, cor: Mix.suave)),
+        ])),
+        const SizedBox(width: 16),
+        Botao('Conectar pelo ID', icone: Icons.add_circle_outline, aoClicar: a.porId),
+      ]),
+      const SizedBox(height: 24),
+      if (d.aviso != null || d.tecnico == null) ...[_faixa(), const SizedBox(height: 24)],
+      _indicadores(),
+      const SizedBox(height: 24),
+      if (largo)
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(flex: 8, child: tabela),
+          const SizedBox(width: 24),
+          Expanded(flex: 4, child: pc == null ? const SizedBox() : _inspetor(pc)),
+        ])
+      else
+        tabela,
+    ]);
+  }
+
+  Widget _faixa() {
+    final semServidor = !d.temServidor;
+    return Cartao(
+        cor: d.aviso != null ? Mix.alertaFundo : Mix.branco,
+        margem: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(children: [
+          Icon(d.aviso != null ? Icons.info_outline : Icons.domain,
+              size: 20, color: d.aviso != null ? Mix.alertaTexto : Mix.primaria),
+          const SizedBox(width: 12),
+          Expanded(
+              child: Text(
+                  d.aviso ??
+                      (semServidor
+                          ? 'Informe o servidor da empresa para ver as empresas da equipe. A conexão pelo ID também precisa dele.'
+                          : 'Entre com o usuário criado no painel para ver as empresas da equipe.'),
+                  style: Mix.corpo(14, cor: d.aviso != null ? Mix.alertaTexto : Mix.texto))),
+          const SizedBox(width: 12),
+          if (semServidor)
+            Botao('Informar servidor', aoClicar: a.configurarServidor)
+          else if (d.tecnico == null)
+            Botao('Entrar', aoClicar: a.entrar),
+        ]));
+  }
+
+  Widget _indicadores() {
+    final online = d.pcs.where((p) => _passa(p, 'online')).length;
+    final sessoes = d.pcs.where((p) => p.estado == Estado.sessao).length;
+    Widget kpi(String nome, IconData icone, Color cor, String valor, String nota, Color corNota) => Cartao(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [Expanded(child: Rotulo(nome)), Icon(icone, size: 18, color: cor)]),
+          const SizedBox(height: 8),
+          Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+            Text(valor, style: Mix.titulo(34)),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(nota,
+                    textAlign: TextAlign.right,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Mix.corpo(12, cor: corNota))),
+          ]),
+        ]));
+    final l = d.latencia;
+    final cartoes = [
+      kpi('Máquinas online', Icons.computer, Mix.secundaria, '$online',
+          'de ${d.pcs.length} na lista', Mix.secundaria),
+      kpi('Sessões ativas', Icons.cast_connected, Mix.primaria, '$sessoes',
+          sessoes == 0 ? 'nenhuma agora' : 'em atendimento', Mix.suave),
+      kpi('Empresas', Icons.domain, Mix.primaria, '${d.empresas.length}',
+          d.tecnico == null ? 'entre para ver' : 'no menu', Mix.suave),
+      kpi('Servidor', Icons.speed, Mix.secundaria, l == null ? '—' : '$l ms',
+          !d.temServidor ? 'não informado' : l == null ? 'sem resposta' : l < 150 ? 'Estável' : 'Lento', l == null ? Mix.erro : l < 150 ? Mix.ok : Mix.alerta),
+    ];
+    return LayoutBuilder(builder: (_, t) {
+      final colunas = t.maxWidth >= 760 ? 4 : 2;
+      final w = (t.maxWidth - 16 * (colunas - 1)) / colunas;
+      return Wrap(spacing: 16, runSpacing: 16, children: [for (final c in cartoes) SizedBox(width: w - .01, child: c)]);
+    });
+  }
+
+  Widget _filtros(List<Pc> base) => Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final (k, nome) in [('todos', 'Todos'), ('online', 'Online'), ('sessao', 'Em sessão'), ('offline', 'Offline')])
+          Botao('$nome (${base.where((p) => _passa(p, k)).length})',
+              pequeno: true,
+              tipo: filtro == k ? TipoBotao.primario : TipoBotao.secundario,
+              aoClicar: () => setState(() => filtro = k)),
+      ]);
+
+  Widget _vazio(bool nada, String termo) => Cartao(
+      margem: const EdgeInsets.all(32),
+      child: Text(
+          !nada || termo.isNotEmpty
+              ? 'Nenhum computador encontrado com essa busca ou filtro.'
+              : switch (menu) {
+                  'favoritos' => 'Marque a estrela de um computador para ele aparecer aqui.',
+                  'recentes' => 'Os computadores aparecem aqui depois do primeiro atendimento.',
+                  'todos' => 'Os computadores das empresas aparecem aqui. Para atender agora, use Conectar pelo ID.',
+                  _ => 'Nenhum computador nesta empresa. Escolha a empresa de cada computador no painel administrativo.',
+                },
+          textAlign: TextAlign.center,
+          style: Mix.corpo(14, cor: Mix.suave)));
+
+  static Widget _duas(String a, String b, {TextStyle? deBaixo}) =>
+      Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(a, maxLines: 1, overflow: TextOverflow.ellipsis, style: Mix.corpo(14, peso: FontWeight.w600, altura: 1.35)),
+        Text(b, maxLines: 1, overflow: TextOverflow.ellipsis, style: deBaixo ?? Mix.corpo(12, cor: Mix.suave)),
+      ]);
+
+  static Widget _selo(Pc p) => switch (p.estado) {
+        Estado.sessao => const Selo.azul('Em sessão'),
+        Estado.online => const Selo.ok('Online'),
+        Estado.offline => const Selo.erro('Offline'),
+        Estado.aguardando => const Selo.alerta('Aguardando'),
+      };
+
+  static String _quando(int? s) {
+    if (s == null) return '—';
+    if (s < 60) return 'agora';
+    if (s < 3600) return 'há ${s ~/ 60} min';
+    if (s < 86400) return 'há ${s ~/ 3600} h';
+    return 'há ${s ~/ 86400} d';
+  }
+
+  Widget _tabela(List<Pc> lista, Pc? pc, bool largo) {
+    return Cartao(
+        margem: EdgeInsets.zero,
+        raio: 8,
+        child: LayoutBuilder(builder: (_, t) {
+          final comSinal = t.maxWidth >= 640;
+          Widget linha(List<Widget> c) => Row(children: [
+                Expanded(flex: 32, child: c[0]),
+                Expanded(flex: 26, child: c[1]),
+                SizedBox(width: 118, child: Align(alignment: Alignment.centerLeft, child: c[2])),
+                if (comSinal) SizedBox(width: 108, child: c[3]),
+                SizedBox(width: largo ? 104 : 140, child: Align(alignment: Alignment.centerRight, child: c[4])),
+              ]);
+          return Column(children: [
+            Container(
+                color: Mix.baixa,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
+                child: linha(const [
+                  Rotulo('Dispositivo'),
+                  Rotulo('Empresa / IP'),
+                  Rotulo('Status'),
+                  Rotulo('Último sinal'),
+                  Rotulo('Ação')
+                ])),
+            for (final p in lista) ...[
+              Container(height: 1, color: Mix.linha),
+              Material(
+                  color: largo && p.id == pc?.id ? Mix.baixa : Mix.branco,
+                  child: InkWell(
+                      hoverColor: Mix.baixa,
+                      onTap: () => setState(() => escolhido = p.id),
+                      onDoubleTap: () => a.conectar(p.id),
+                      child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                          child: linha([
+                            Padding(
+                                padding: const EdgeInsets.only(right: 12),
+                                child: _duas(p.nome, 'ID ${idBonito(p.id)}')),
+                            Padding(
+                                padding: const EdgeInsets.only(right: 12),
+                                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                  Text(p.empresaNome.isEmpty ? 'Sem empresa' : p.empresaNome,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Mix.corpo(12)),
+                                  Text(p.ip.isEmpty ? '—' : p.ip,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Mix.mono(13, cor: Mix.suave)),
+                                ])),
+                            _selo(p),
+                            Text(_quando(p.visto), maxLines: 1, style: Mix.mono(13)),
+                            Row(mainAxisSize: MainAxisSize.min, children: [
+                              if (!largo)
+                                InkWell(
+                                    onTap: () => a.conectar(p.id, arquivos: true),
+                                    child: const Tooltip(
+                                        message: 'Enviar arquivos',
+                                        child: Padding(
+                                            padding: EdgeInsets.all(5),
+                                            child: Icon(Icons.folder_copy_outlined, size: 18, color: Mix.primaria)))),
+                              if (!largo) const SizedBox(width: 4),
+                              Botao(p.estado == Estado.offline ? 'Tentar' : 'Conectar',
+                                  pequeno: true,
+                                  tipo: p.estado == Estado.offline ? TipoBotao.secundario : TipoBotao.primario,
+                                  aoClicar: () => a.conectar(p.id)),
+                            ]),
+                          ])))),
+            ],
+          ]);
+        }));
+  }
+
+  Widget _inspetor(Pc p) {
+    Widget caixa(String nome, String valor, {bool mono = false}) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: Mix.baixa, borderRadius: BorderRadius.circular(6)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Rotulo(nome),
+          const SizedBox(height: 4),
+          Text(valor.isEmpty ? '—' : valor,
+              maxLines: 2, overflow: TextOverflow.ellipsis, style: mono ? Mix.mono(13) : Mix.corpo(14)),
+        ]));
+    final favorito = d.favoritos.contains(p.id);
+    return Cartao(
+        margem: const EdgeInsets.all(24),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Rotulo('Dispositivo', cor: Mix.primaria),
+              const SizedBox(height: 4),
+              Text(p.nome, maxLines: 2, overflow: TextOverflow.ellipsis, style: Mix.titulo(20)),
+              const SizedBox(height: 4),
+              Text(p.sistema.isEmpty ? 'ID ${idBonito(p.id)}' : p.sistema,
+                  maxLines: 2, overflow: TextOverflow.ellipsis, style: Mix.corpo(12, cor: Mix.suave)),
+            ])),
+            BotaoIcone(favorito ? Icons.star : Icons.star_outline,
+                favorito ? 'Tirar dos favoritos' : 'Marcar como favorito',
+                cor: favorito ? Mix.alerta : Mix.primaria, aoClicar: () => a.favoritar(p.id)),
+          ]),
+          const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: Divider(height: 1, color: Mix.linha)),
+          Row(children: [
+            Expanded(child: caixa('ID', idBonito(p.id), mono: true)),
+            const SizedBox(width: 12),
+            Expanded(child: caixa('Endereço IP', p.ip, mono: true)),
+          ]),
+          const SizedBox(height: 12),
+          caixa('Empresa', p.empresaNome),
+          const SizedBox(height: 12),
+          caixa(p.estado == Estado.sessao ? 'Técnico conectado' : 'Usuário do Windows',
+              p.estado == Estado.sessao ? (p.tecnico ?? 'Sem identificação') : p.usuario),
+          const Padding(padding: EdgeInsets.symmetric(vertical: 16), child: Divider(height: 1, color: Mix.linha)),
+          Botao('Conectar agora', icone: Icons.cast_connected, aoClicar: () => a.conectar(p.id)),
+          const SizedBox(height: 8),
+          Botao('Enviar arquivos',
+              icone: Icons.folder_copy_outlined,
+              tipo: TipoBotao.secundario,
+              aoClicar: () => a.conectar(p.id, arquivos: true)),
+        ]));
+  }
+}

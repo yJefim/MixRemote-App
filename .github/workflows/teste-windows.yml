@@ -22,9 +22,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  painel:
+    name: Painel administrativo
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: servidor/painel
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            servidor/painel/target
+          key: painel-${{ runner.os }}-${{ hashFiles('servidor/painel/Cargo.lock') }}
+      - name: Compilar
+        env:
+          # Um arquivo só: não depende do Visual C++ no computador do servidor.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked
+      - name: Testar
+        env:
+          PAINEL: target/release/mixremote-painel.exe
+        run: node --test testes/painel.test.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: painel
+          if-no-files-found: error
+          path: servidor/painel/target/release/mixremote-painel.exe
+
   teste:
     name: Servidor, Cliente e Técnico
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    needs: painel
     runs-on: windows-2022
     timeout-minutes: 25
     defaults:
@@ -44,6 +77,10 @@ jobs:
           if (-not $n) { $n = gh run list -R $env:GITHUB_REPOSITORY -w MixRemote -b main -s success -L 1 --json databaseId --jq '.[0].databaseId' }
           gh run download $n -R $env:GITHUB_REPOSITORY -p 'MixRemote*' -D programas
           Get-ChildItem programas -Recurse -Filter *.exe | Select-Object Name, Length
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: painel
+          path: servidor
       - name: Instalar o servidor
         run: |
           $ip = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
@@ -60,3 +97,38 @@ jobs:
       - name: Registros
         if: always()
         run: ./servidor/testar.ps1 -Etapa registros
+
+  # Só o que passou no teste vira uma versão para baixar.
+  publicar:
+    name: Publicar a versão
+    needs: teste
+    if: github.event_name == 'workflow_run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: painel
+          path: servidor
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXECUCAO: ${{ github.event.workflow_run.id }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          versao=$(grep -m1 -oP '(?<=^## beta )[0-9.]+' CHANGELOG-MixRemote.md)
+          if gh release view "beta-$versao" >/dev/null 2>&1; then echo "A beta $versao já existe"; exit 0; fi
+          gh run download "$EXECUCAO" -p 'MixRemote*' -D programas
+          mkdir saida
+          find programas -name 'MixRemote*.exe' -exec cp {} saida/ \;
+          (cd servidor && zip -q ../saida/MixRemote-Servidor.zip instalar.bat instalar.ps1 mixremote-painel.exe)
+          (cd saida && sha256sum * > somas-sha256.txt && cat somas-sha256.txt)
+          awk -v v="## beta $versao" 'index($0,v)==1{f=1;next} /^## /{f=0} f' CHANGELOG-MixRemote.md > notas.md
+          gh release create "beta-$versao" saida/* --prerelease --target "$COMMIT" --title "beta $versao" --notes-file notas.md

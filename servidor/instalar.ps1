@@ -1,4 +1,5 @@
-﻿# Instala o servidor gratuito do RustDesk (hbbs e hbbr) neste computador, que precisa ficar sempre ligado.
+﻿# Instala neste computador, que precisa ficar sempre ligado, o servidor gratuito do RustDesk (hbbs e hbbr)
+# e o painel administrativo do MixRemote (mixremote-painel.exe, que vem na mesma pasta deste arquivo).
 # Uso: dois cliques em instalar.bat. Rodar de novo atualiza ou troca o endereço, sem mudar a chave.
 param(
   # Endereço que os programas vão usar para achar este computador (IP ou nome).
@@ -15,7 +16,9 @@ $Origem = "https://github.com/rustdesk/rustdesk-server/releases/download/$Versao
 $Pasta = Join-Path $env:ProgramFiles 'MixRemote Servidor'
 $Dados = Join-Path $env:ProgramData 'MixRemote Servidor'
 $Nome = 'MixRemote Servidor'
-$Partes = 'hbbs', 'hbbr'
+$Partes = 'hbbs', 'hbbr', 'mixremote-painel'
+$Painel = Join-Path $PSScriptRoot 'mixremote-painel.exe'
+$Atalhos = 'CommonDesktopDirectory', 'CommonPrograms' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'MixRemote Painel.url' }
 
 $eu = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $eu.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -34,10 +37,12 @@ function Parar {
 if ($Remover) {
   Parar
   if (Test-Path $Pasta) { Remove-Item $Pasta -Recurse -Force }
+  Remove-Item $Atalhos -Force -ErrorAction SilentlyContinue
   Write-Host 'Servidor removido.'
-  Write-Host "A chave continua em $Dados. Sem ela, os programas já instalados deixam de reconhecer um servidor novo."
+  Write-Host "A chave e o cadastro do painel continuam em $Dados. Sem a chave, os programas já instalados deixam de reconhecer um servidor novo."
   return
 }
+if (-not (Test-Path $Painel)) { throw 'Falta o arquivo mixremote-painel.exe. Deixe-o na mesma pasta do instalar.bat.' }
 
 # Primeiro endereço de uma placa ligada que tem saída para a rede.
 $rede = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1
@@ -61,7 +66,7 @@ try {
   Expand-Archive $zip $temp
   Parar
   New-Item -ItemType Directory $Pasta, $Dados -Force | Out-Null
-  foreach ($p in $Partes) { Copy-Item (Join-Path $temp "x86_64\$p.exe") $Pasta -Force }
+  Copy-Item (Join-Path $temp 'x86_64\hbbs.exe'), (Join-Path $temp 'x86_64\hbbr.exe'), $Painel $Pasta -Force
 } finally { Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue }
 
 # A pasta guarda a chave privada: só o sistema, os administradores e a conta do servidor entram.
@@ -69,17 +74,21 @@ icacls $Dados /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(
 if ($LASTEXITCODE -ne 0) { throw 'Não foi possível proteger a pasta da chave.' }
 
 # Portas: 21115 a 21117 TCP e 21116 UDP. As de navegador (21118 e 21119) ficam fechadas.
+# O painel (21114) não usa criptografia: só atende a rede local, e a administração só abre neste computador.
 $perfis = 'Domain', 'Private'
 New-NetFirewallRule -DisplayName "$Nome hbbs TCP" -Program "$Pasta\hbbs.exe" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 21115, 21116 -Profile $perfis | Out-Null
 New-NetFirewallRule -DisplayName "$Nome hbbs UDP" -Program "$Pasta\hbbs.exe" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 21116 -Profile $perfis | Out-Null
 New-NetFirewallRule -DisplayName "$Nome hbbr TCP" -Program "$Pasta\hbbr.exe" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 21117 -Profile $perfis | Out-Null
+
+New-NetFirewallRule -DisplayName "$Nome painel" -Program "$Pasta\mixremote-painel.exe" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 21114 -RemoteAddress LocalSubnet -Profile $perfis | Out-Null
 
 # Liga com o Windows, antes do login, em uma conta com poucos poderes. A repetição religa se parar.
 $conta = New-ScheduledTaskPrincipal -UserId 'S-1-5-19' -LogonType ServiceAccount
 $ajustes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
 foreach ($p in $Partes) {
   # "-k _": só atende programas que tenham a chave pública deste servidor.
-  $acao = New-ScheduledTaskAction -Execute "$Pasta\$p.exe" -Argument '-k _' -WorkingDirectory $Dados
+  $argumentos = if ($p -eq 'mixremote-painel') { 'painel.db 21114' } else { '-k _' }
+  $acao = New-ScheduledTaskAction -Execute "$Pasta\$p.exe" -Argument $argumentos -WorkingDirectory $Dados
   $quando = (New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5))
   Register-ScheduledTask -TaskName "$Nome $p" -Action $acao -Trigger $quando -Principal $conta -Settings $ajustes -Force | Out-Null
   Start-ScheduledTask -TaskName "$Nome $p"
@@ -90,13 +99,15 @@ foreach ($p in $Partes) {
     Start-Sleep -Milliseconds 500
   }
 }
-foreach ($porta in 21115, 21116, 21117) {
+foreach ($porta in 21114, 21115, 21116, 21117) {
   $limite = (Get-Date).AddSeconds(30)
   while (-not (Get-NetTCPConnection -State Listen -LocalPort $porta -ErrorAction SilentlyContinue)) {
     if ((Get-Date) -gt $limite) { throw "A porta $porta não abriu. Outro programa pode estar usando." }
     Start-Sleep -Milliseconds 500
   }
 }
+
+foreach ($a in $Atalhos) { "[InternetShortcut]`r`nURL=http://localhost:21114/`r`nIconFile=$Pasta\mixremote-painel.exe`r`nIconIndex=0" | Set-Content $a -Encoding ASCII }
 
 # Texto que o RustDesk entende em Configurações > Rede > importar configuração do servidor.
 $chave = (Get-Content "$Dados\id_ed25519.pub" -Raw).Trim()
@@ -114,6 +125,10 @@ Write-Host "Servidor ID: $Endereco"
 Write-Host "Chave (Key): $chave"
 Write-Host "Os dados para os programas estão em $arquivo"
 if ($copiado) { Write-Host 'A configuração já foi copiada: nos programas, abra Configurações > Rede > Servidor ID/Relay e use o botão de importar.' }
+Write-Host ''
+Write-Host 'Painel administrativo: http://localhost:21114 (atalho MixRemote Painel na área de trabalho)' -ForegroundColor Green
 if ($rede -and (Get-NetConnectionProfile -InterfaceIndex $rede.InterfaceIndex -ErrorAction SilentlyContinue).NetworkCategory -eq 'Public') {
   Write-Warning 'Esta rede está marcada como Pública no Windows, e por isso o firewall bloqueia os outros computadores. Se for a rede da empresa, mude para Particular em Configurações > Rede e Internet.'
 }
+# Pelo Explorer, o navegador abre com o usuário comum, e não como administrador.
+if (-not $env:GITHUB_ACTIONS) { Start-Process explorer.exe 'http://localhost:21114/' }

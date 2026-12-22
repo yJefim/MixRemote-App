@@ -1,0 +1,444 @@
+//! Painel administrativo do MixRemote. Atende na porta 21114, onde os programas já procuram por ele:
+//! `/api/*`  avisos que o MixRemote Cliente envia sozinho (está ligado, dados do computador, conexões);
+//! `/tec/*`  lista de empresas e computadores para o MixRemote Técnico;
+//! `/adm/*`  cadastro, só pelo navegador do próprio computador do servidor.
+mod banco;
+mod seguranca;
+
+use axum::{
+    body::Bytes,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Router,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::{net::{IpAddr, SocketAddr}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+
+/// O Cliente avisa a cada 15 segundos. Três avisos perdidos: desligado.
+const LIGADO: i64 = 50;
+const DIAS_TECNICO: i64 = 30;
+const HORAS_ADM: i64 = 8;
+/// Computadores que ainda não têm empresa. O limite impede que alguém na rede encha o cadastro.
+const MAX_NOVOS: i64 = 200;
+
+struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas }
+type E = State<Arc<Painel>>;
+
+struct Erro(StatusCode, String);
+type R = Result<Response, Erro>;
+impl From<rusqlite::Error> for Erro {
+    fn from(e: rusqlite::Error) -> Self {
+        eprintln!("banco: {e}");
+        Erro(StatusCode::INTERNAL_SERVER_ERROR, "O painel não conseguiu gravar. Tente de novo.".into())
+    }
+}
+impl IntoResponse for Erro {
+    fn into_response(self) -> Response { (self.0, axum::Json(json!({ "erro": self.1 }))).into_response() }
+}
+fn erro<T>(texto: &str) -> Result<T, Erro> { Err(Erro(StatusCode::BAD_REQUEST, texto.into())) }
+fn ok(v: Value) -> R { Ok(axum::Json(v).into_response()) }
+
+fn agora() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
+fn corpo(b: &Bytes) -> Result<Value, Erro> {
+    serde_json::from_slice(b).map_err(|_| Erro(StatusCode::BAD_REQUEST, "Pedido inválido.".into()))
+}
+/// Texto do pedido, sem caracteres de controle e no tamanho máximo.
+fn texto(v: &Value, campo: &str, max: usize) -> String {
+    v[campo].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_owned()
+}
+fn ip(a: SocketAddr) -> IpAddr { a.ip().to_canonical() }
+fn id_valido(id: &str) -> bool { (6..=24).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') }
+
+// ---------------------------------------------------------------- avisos do Cliente
+
+/// Computador conhecido e com o mesmo identificador da primeira vez. Outro programa não assume o lugar dele.
+fn conhecido(c: &Connection, v: &Value) -> Result<Option<String>, Erro> {
+    let (id, uuid) = (texto(v, "id", 24), texto(v, "uuid", 200));
+    if !id_valido(&id) || uuid.is_empty() { return Ok(None); }
+    let guardado: Option<String> = c.query_row("SELECT uuid FROM computadores WHERE id=?1", [&id], |l| l.get(0)).optional()?;
+    match guardado {
+        Some(g) if g == uuid => Ok(Some(id)),
+        // Cadastrado à mão no painel: o primeiro aviso completa o cadastro.
+        Some(g) if g.is_empty() => {
+            c.execute("UPDATE computadores SET uuid=?1 WHERE id=?2", params![uuid, id])?;
+            Ok(Some(id))
+        }
+        _ => Ok(None),
+    }
+}
+
+async fn sinal(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
+    let v = corpo(&b)?;
+    let c = p.banco.lock().unwrap();
+    let Some(id) = conhecido(&c, &v)? else {
+        let existe = c.query_row("SELECT 1 FROM computadores WHERE id=?1", [texto(&v, "id", 24)], |_| Ok(())).optional()?.is_some();
+        // Desconhecido: pede os dados do computador para cadastrar.
+        return ok(if existe { json!({}) } else { json!({ "sysinfo": true }) });
+    };
+    let t = agora();
+    c.execute("UPDATE computadores SET visto=?1, ip=?2 WHERE id=?3", params![t, ip(a).to_string(), id])?;
+    let abertas: Vec<i64> = v["conns"].as_array().map(|l| l.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+    banco::conferir_conexoes(&c, &id, &abertas, t)?;
+    let encerrar: bool = c.query_row("SELECT encerrar FROM computadores WHERE id=?1", [&id], |l| l.get(0))?;
+    if encerrar {
+        c.execute("UPDATE computadores SET encerrar=0 WHERE id=?1", [&id])?;
+        return ok(json!({ "disconnect": abertas }));
+    }
+    ok(json!({}))
+}
+
+async fn dados(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
+    let v = corpo(&b)?;
+    let c = p.banco.lock().unwrap();
+    let (id, uuid) = (texto(&v, "id", 24), texto(&v, "uuid", 200));
+    if !id_valido(&id) || uuid.is_empty() { return erro("Computador inválido."); }
+    if conhecido(&c, &v)?.is_none() {
+        let existe = c.query_row("SELECT 1 FROM computadores WHERE id=?1", [&id], |_| Ok(())).optional()?.is_some();
+        let novos: i64 = c.query_row("SELECT count(*) FROM computadores WHERE empresa IS NULL", [], |l| l.get(0))?;
+        if existe || novos >= MAX_NOVOS { return Ok("SYSINFO_UPDATED".into_response()); }
+        c.execute("INSERT INTO computadores (id, uuid, criado) VALUES (?1, ?2, ?3)", params![id, uuid, agora()])?;
+    }
+    c.execute(
+        "UPDATE computadores SET nome=?1, usuario=?2, sistema=?3, processador=?4, memoria=?5, versao=?6, visto=?7, ip=?8 WHERE id=?9",
+        params![texto(&v, "hostname", 80), texto(&v, "username", 80), texto(&v, "os", 120), texto(&v, "cpu", 160),
+            texto(&v, "memory", 20), texto(&v, "version", 20), agora(), ip(a).to_string(), id],
+    )?;
+    Ok("SYSINFO_UPDATED".into_response())
+}
+
+/// O Cliente repete o aviso até receber uma resposta vazia.
+async fn conexao(State(p): E, Path(tipo): Path<String>, b: Bytes) -> R {
+    let v = corpo(&b)?;
+    if tipo != "conn" { return Ok("".into_response()); }
+    let c = p.banco.lock().unwrap();
+    let (Some(id), Some(n)) = (conhecido(&c, &v)?, v["conn_id"].as_i64()) else { return Ok("".into_response()) };
+    let t = agora();
+    if v["action"] == "close" {
+        c.execute("UPDATE conexoes SET fim=?1 WHERE computador=?2 AND conexao=?3 AND fim IS NULL", params![t, id, n])?;
+    } else if let Some(quem) = v["peer"].as_array() {
+        let campo = |i: usize| texto(&json!({ "x": quem.get(i) }), "x", 80);
+        let (programa, informado) = (campo(0), campo(1));
+        // Nome de quem entrou naquele programa. Sem entrada, vale o nome que o programa informou.
+        let nome: Option<String> = c.query_row(
+            "SELECT u.nome FROM entradas e JOIN usuarios u ON u.id=e.usuario WHERE e.programa=?1 AND e.expira>?2 ORDER BY e.expira DESC LIMIT 1",
+            params![programa, t], |l| l.get(0)).optional()?;
+        let ja = c.query_row("SELECT 1 FROM conexoes WHERE computador=?1 AND conexao=?2 AND fim IS NULL", params![id, n], |_| Ok(())).optional()?;
+        if ja.is_none() {
+            c.execute("INSERT INTO conexoes (computador, conexao, tecnico, programa, tipo, inicio) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![id, n, nome.unwrap_or(informado), programa, v["type"].as_i64().unwrap_or(0), t])?;
+            c.execute("DELETE FROM conexoes WHERE fim<?1", [t - 365 * 86400])?;
+        }
+    }
+    Ok("".into_response())
+}
+
+// ---------------------------------------------------------------- entrada
+
+struct Quem { id: i64, nome: String, usuario: String }
+
+fn quem(c: &Connection, token: &str, adm: bool) -> Result<Quem, Erro> {
+    c.query_row(
+        "SELECT u.id, u.nome, u.usuario FROM entradas e JOIN usuarios u ON u.id=e.usuario
+         WHERE e.token=?1 AND e.adm=?2 AND e.expira>?3 AND u.ativo=1 AND (u.adm=1 OR ?2=0)",
+        params![seguranca::resumo(token), adm, agora()],
+        |l| Ok(Quem { id: l.get(0)?, nome: l.get(1)?, usuario: l.get(2)? }),
+    ).optional()?.ok_or(Erro(StatusCode::UNAUTHORIZED, "Entre com o seu usuário.".into()))
+}
+
+/// Confere usuário e senha e devolve o código de entrada.
+fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<(String, Quem), Erro> {
+    let (usuario, senha) = (texto(v, "usuario", 60), v["senha"].as_str().unwrap_or(""));
+    let t = agora();
+    // Quem erra pela rede não bloqueia o administrador, que só entra por este computador.
+    let tipo = if adm { "adm" } else { "tec" };
+    let chaves = [format!("{tipo}:{}", usuario.to_lowercase()), format!("{tipo}:{de}")];
+    if p.tentativas.bloqueado(&chaves, t) {
+        return Err(Erro(StatusCode::TOO_MANY_REQUESTS, "Muitas tentativas. Espere 15 minutos.".into()));
+    }
+    let achado: Option<(i64, String, String)> = {
+        let c = p.banco.lock().unwrap();
+        c.query_row("SELECT id, nome, senha FROM usuarios WHERE usuario=?1 AND ativo=1 AND (adm=1 OR ?2=0)", params![usuario, adm],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?))).optional()?
+    };
+    // Sem usuário, gasta o mesmo tempo: a demora não revela quais nomes existem.
+    let vazia = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let certa = senha.len() <= 200 && seguranca::confere(senha, achado.as_ref().map_or(vazia, |x| &x.2));
+    let Some((id, nome, _)) = achado.filter(|_| certa) else {
+        p.tentativas.errou(&chaves, t);
+        return Err(Erro(StatusCode::UNAUTHORIZED, "Usuário ou senha incorretos.".into()));
+    };
+    p.tentativas.acertou(&chaves);
+    let token = seguranca::novo_token();
+    let c = p.banco.lock().unwrap();
+    let prazo = if adm { HORAS_ADM * 3600 } else { DIAS_TECNICO * 86400 };
+    let programa = texto(v, "programa", 24);
+    c.execute("DELETE FROM entradas WHERE expira<?1 OR (adm=0 AND programa=?2 AND programa<>'')", params![t, programa])?;
+    c.execute("INSERT INTO entradas (token, usuario, adm, programa, expira) VALUES (?1,?2,?3,?4,?5)",
+        params![seguranca::resumo(&token), id, adm, programa, t + prazo])?;
+    c.execute("UPDATE usuarios SET visto=?1 WHERE id=?2", params![t, id])?;
+    Ok((token, Quem { id, nome, usuario }))
+}
+
+// ---------------------------------------------------------------- listas
+
+fn empresas(c: &Connection) -> Result<Vec<Value>, Erro> {
+    let mut b = c.prepare_cached("SELECT id, nome, observacao FROM empresas ORDER BY nome COLLATE NOCASE")?;
+    let l = b.query_map([], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?, "observacao": l.get::<_, String>(2)? })))?;
+    Ok(l.collect::<Result<_, _>>()?)
+}
+
+fn computadores(c: &Connection, tudo: bool) -> Result<Vec<Value>, Erro> {
+    let mut b = c.prepare_cached(
+        "SELECT c.id, c.empresa, c.apelido, c.nome, c.usuario, c.sistema, c.processador, c.memoria, c.versao, c.ip, c.visto,
+           (SELECT group_concat(DISTINCT x.tecnico) FROM conexoes x WHERE x.computador=c.id AND x.fim IS NULL)
+         FROM computadores c WHERE ?1 OR c.empresa IS NOT NULL ORDER BY coalesce(nullif(c.apelido,''), c.nome, c.id) COLLATE NOCASE")?;
+    let t = agora();
+    let l = b.query_map([tudo], |l| {
+        let visto: Option<i64> = l.get(10)?;
+        let ligado = visto.is_some_and(|x| t - x <= LIGADO);
+        let s = |i: usize| l.get::<_, String>(i);
+        Ok(json!({ "id": s(0)?, "empresa": l.get::<_, Option<i64>>(1)?, "apelido": s(2)?, "nome": s(3)?, "usuario": s(4)?,
+            "sistema": s(5)?, "processador": s(6)?, "memoria": s(7)?, "versao": s(8)?, "ip": s(9)?, "visto": visto,
+            "ligado": ligado, "tecnico": l.get::<_, Option<String>>(11)?.filter(|_| ligado) }))
+    })?;
+    Ok(l.collect::<Result<_, _>>()?)
+}
+
+// ---------------------------------------------------------------- MixRemote Técnico
+
+fn token_tec(h: &HeaderMap) -> &str {
+    h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("")
+}
+async fn tec_entrar(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
+    let v = corpo(&b)?;
+    let (token, q) = tokio::task::block_in_place(|| entrar(&p, &v, false, ip(a)))?;
+    ok(json!({ "token": token, "nome": q.nome, "usuario": q.usuario }))
+}
+async fn tec_lista(State(p): E, h: HeaderMap) -> R {
+    let c = p.banco.lock().unwrap();
+    let q = quem(&c, token_tec(&h), false)?;
+    c.execute("UPDATE usuarios SET visto=?1 WHERE id=?2", params![agora(), q.id])?;
+    ok(json!({ "nome": q.nome, "usuario": q.usuario, "agora": agora(), "empresas": empresas(&c)?, "computadores": computadores(&c, false)? }))
+}
+async fn tec_sair(State(p): E, h: HeaderMap) -> R {
+    p.banco.lock().unwrap().execute("DELETE FROM entradas WHERE token=?1 AND adm=0", [seguranca::resumo(token_tec(&h))])?;
+    ok(json!({}))
+}
+
+// ---------------------------------------------------------------- administração
+
+/// Só o navegador deste computador, e só a partir da própria página: outro site aberto aqui não consegue mandar pedidos.
+fn daqui(a: SocketAddr, h: &HeaderMap, pedido: bool) -> Result<(), Erro> {
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let nome = host.rsplit_once(':').map_or(host, |x| x.0);
+    let certo = ip(a).is_loopback() && matches!(nome, "localhost" | "127.0.0.1" | "[::1]") && (!pedido || h.contains_key("x-mixremote"));
+    if certo { Ok(()) } else { Err(Erro(StatusCode::FORBIDDEN, "O painel só abre no computador do servidor.".into())) }
+}
+fn token_adm(h: &HeaderMap) -> &str {
+    h.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';')
+        .find_map(|x| x.trim().strip_prefix("mix=")).unwrap_or("")
+}
+fn com_cookie(v: Value, token: &str, segundos: i64) -> R {
+    let mut r = axum::Json(v).into_response();
+    if let Ok(x) = HeaderValue::from_str(&format!("mix={token}; HttpOnly; SameSite=Strict; Path=/adm; Max-Age={segundos}")) {
+        r.headers_mut().insert(header::SET_COOKIE, x);
+    }
+    Ok(r)
+}
+fn senha_boa(s: &str) -> Result<(), Erro> {
+    if s.chars().count() < 10 { return erro("A senha precisa ter pelo menos 10 caracteres."); }
+    if s.len() > 200 { return erro("Senha longa demais."); }
+    Ok(())
+}
+fn repetido(e: rusqlite::Error, aviso: &str) -> Erro {
+    match &e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => Erro(StatusCode::BAD_REQUEST, aviso.into()),
+        _ => e.into(),
+    }
+}
+
+async fn adm(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, Path(acao): Path<String>, h: HeaderMap, b: Bytes) -> R {
+    daqui(a, &h, true)?;
+    let v = if b.is_empty() { json!({}) } else { corpo(&b)? };
+    tokio::task::block_in_place(|| adm_acao(&p, &acao, &v, token_adm(&h), ip(a)))
+}
+
+fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
+    let sem_adm = || -> Result<bool, Erro> {
+        Ok(p.banco.lock().unwrap().query_row("SELECT count(*)=0 FROM usuarios WHERE adm=1", [], |l| l.get(0))?)
+    };
+    match acao {
+        "estado" => {
+            let primeira = sem_adm()?;
+            let q = quem(&p.banco.lock().unwrap(), token, true).ok();
+            return ok(json!({ "primeira": primeira, "nome": q.map(|q| q.nome) }));
+        }
+        "criar" => {
+            let (nome, usuario, senha) = (texto(v, "nome", 60), texto(v, "usuario", 60), v["senha"].as_str().unwrap_or(""));
+            if nome.is_empty() || usuario.is_empty() { return erro("Preencha o nome e o usuário."); }
+            senha_boa(senha)?;
+            let s = seguranca::embaralhar(senha).ok_or(Erro(StatusCode::INTERNAL_SERVER_ERROR, "Tente de novo.".into()))?;
+            // Uma instrução só: dois pedidos ao mesmo tempo não criam dois administradores.
+            let n = p.banco.lock().unwrap().execute(
+                "INSERT INTO usuarios (nome, usuario, senha, adm) SELECT ?1,?2,?3,1 WHERE NOT EXISTS (SELECT 1 FROM usuarios WHERE adm=1)",
+                params![nome, usuario, s]).map_err(|e| repetido(e, "Já existe esse usuário."))?;
+            if n == 0 { return erro("O administrador já foi criado."); }
+            let (t, q) = entrar(p, v, true, de)?;
+            return com_cookie(json!({ "nome": q.nome }), &t, HORAS_ADM * 3600);
+        }
+        "entrar" => {
+            let (t, q) = entrar(p, v, true, de)?;
+            return com_cookie(json!({ "nome": q.nome }), &t, HORAS_ADM * 3600);
+        }
+        _ => {}
+    }
+
+    let c = p.banco.lock().unwrap();
+    let eu = quem(&c, token, true)?;
+    let numero = |campo: &str| v[campo].as_i64();
+    match acao {
+        "sair" => {
+            c.execute("DELETE FROM entradas WHERE token=?1", [seguranca::resumo(token)])?;
+            return com_cookie(json!({}), "", 0);
+        }
+        "tudo" => {
+            let mut b = c.prepare_cached("SELECT id, nome, usuario, adm, ativo, visto FROM usuarios ORDER BY nome COLLATE NOCASE")?;
+            let usuarios: Vec<Value> = b.query_map([], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?,
+                "usuario": l.get::<_, String>(2)?, "adm": l.get::<_, bool>(3)?, "ativo": l.get::<_, bool>(4)?, "visto": l.get::<_, Option<i64>>(5)? })))?
+                .collect::<Result<_, _>>()?;
+            return ok(json!({ "eu": eu.id, "nome": eu.nome, "agora": agora(), "versao": env!("CARGO_PKG_VERSION"),
+                "empresas": empresas(&c)?, "computadores": computadores(&c, true)?, "usuarios": usuarios }));
+        }
+        "historico" => {
+            let mut b = c.prepare_cached(
+                "SELECT x.computador, coalesce(nullif(c.apelido,''), nullif(c.nome,''), c.id), e.nome, x.tecnico, x.tipo, x.inicio, x.fim
+                 FROM conexoes x JOIN computadores c ON c.id=x.computador LEFT JOIN empresas e ON e.id=c.empresa ORDER BY x.inicio DESC LIMIT 500")?;
+            let l: Vec<Value> = b.query_map([], |l| Ok(json!({ "computador": l.get::<_, String>(0)?, "nome": l.get::<_, String>(1)?,
+                "empresa": l.get::<_, Option<String>>(2)?, "tecnico": l.get::<_, String>(3)?, "tipo": l.get::<_, i64>(4)?,
+                "inicio": l.get::<_, i64>(5)?, "fim": l.get::<_, Option<i64>>(6)? })))?.collect::<Result<_, _>>()?;
+            return ok(json!(l));
+        }
+        "empresa" => {
+            let (nome, obs) = (texto(v, "nome", 80), texto(v, "observacao", 400));
+            if nome.is_empty() { return erro("Escreva o nome da empresa."); }
+            match numero("id") {
+                Some(id) => c.execute("UPDATE empresas SET nome=?1, observacao=?2 WHERE id=?3", params![nome, obs, id]),
+                None => c.execute("INSERT INTO empresas (nome, observacao) VALUES (?1, ?2)", params![nome, obs]),
+            }.map_err(|e| repetido(e, "Já existe uma empresa com esse nome."))?;
+        }
+        "empresa-apagar" => { c.execute("DELETE FROM empresas WHERE id=?1", [numero("id")])?; }
+        "computador" => {
+            let id = texto(v, "id", 24).replace(' ', "");
+            if !id_valido(&id) { return erro("O ID é o número que aparece no MixRemote Cliente."); }
+            let empresa = numero("empresa");
+            if let Some(e) = empresa {
+                if c.query_row("SELECT 1 FROM empresas WHERE id=?1", [e], |_| Ok(())).optional()?.is_none() { return erro("Essa empresa não existe mais."); }
+            }
+            if v["novo"] == true {
+                c.execute("INSERT INTO computadores (id, criado) VALUES (?1, ?2)", params![id, agora()]).map_err(|e| repetido(e, "Esse ID já está cadastrado."))?;
+            }
+            c.execute("UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3", params![texto(v, "apelido", 80), empresa, id])?;
+        }
+        "computador-apagar" => { c.execute("DELETE FROM computadores WHERE id=?1", [texto(v, "id", 24)])?; }
+        "encerrar" => { c.execute("UPDATE computadores SET encerrar=1 WHERE id=?1", [texto(v, "id", 24)])?; }
+        "usuario" => {
+            let (nome, usuario, senha) = (texto(v, "nome", 60), texto(v, "usuario", 60), v["senha"].as_str().unwrap_or(""));
+            if nome.is_empty() || usuario.is_empty() { return erro("Preencha o nome e o usuário."); }
+            let ativo = v["ativo"] != false;
+            let s = if senha.is_empty() { None } else {
+                senha_boa(senha)?;
+                Some(seguranca::embaralhar(senha).ok_or(Erro(StatusCode::INTERNAL_SERVER_ERROR, "Tente de novo.".into()))?)
+            };
+            let aviso = |e| repetido(e, "Já existe esse usuário.");
+            match numero("id") {
+                Some(id) => {
+                    if id == eu.id && !ativo { return erro("Você não pode desativar o seu próprio usuário."); }
+                    c.execute("UPDATE usuarios SET nome=?1, usuario=?2, ativo=?3, senha=coalesce(?4, senha) WHERE id=?5", params![nome, usuario, ativo, s, id]).map_err(aviso)?;
+                    // Senha nova ou acesso desativado: quem estava dentro precisa entrar de novo.
+                    if s.is_some() || !ativo {
+                        c.execute("DELETE FROM entradas WHERE usuario=?1 AND token<>?2", params![id, seguranca::resumo(token)])?;
+                    }
+                }
+                None => {
+                    let Some(s) = s else { return erro("Crie uma senha para o técnico.") };
+                    c.execute("INSERT INTO usuarios (nome, usuario, senha) VALUES (?1,?2,?3)", params![nome, usuario, s]).map_err(aviso)?;
+                }
+            }
+        }
+        "usuario-apagar" => {
+            if numero("id") == Some(eu.id) { return erro("Você não pode apagar o seu próprio usuário."); }
+            c.execute("DELETE FROM usuarios WHERE id=?1", [numero("id")])?;
+        }
+        _ => return Err(Erro(StatusCode::NOT_FOUND, "Não existe.".into())),
+    }
+    ok(json!({}))
+}
+
+// ---------------------------------------------------------------- página
+
+async fn pagina(ConnectInfo(a): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
+    if daqui(a, &h, false).is_err() {
+        return (StatusCode::FORBIDDEN, Html("<!doctype html><meta charset=utf-8><title>MixRemote</title><p style='font:16px sans-serif;margin:40px'>O painel do MixRemote só abre no computador do servidor.")).into_response();
+    }
+    Html(include_str!("../pagina/painel.html")).into_response()
+}
+async fn arquivo(Path(nome): Path<String>) -> Response {
+    let (tipo, b): (&str, &'static [u8]) = match nome.as_str() {
+        "painel.js" => ("text/javascript; charset=utf-8", include_bytes!("../pagina/painel.js")),
+        "painel.css" => ("text/css; charset=utf-8", include_bytes!("../pagina/painel.css")),
+        "logo.png" => ("image/png", include_bytes!("../pagina/logo.png")),
+        "alata.woff2" => ("font/woff2", include_bytes!("../pagina/alata.woff2")),
+        "instrument-sans.woff2" => ("font/woff2", include_bytes!("../pagina/instrument-sans.woff2")),
+        "spline-sans-mono-500.woff2" => ("font/woff2", include_bytes!("../pagina/spline-sans-mono-500.woff2")),
+        "spline-sans-mono-600.woff2" => ("font/woff2", include_bytes!("../pagina/spline-sans-mono-600.woff2")),
+        "icones.svg" => ("image/svg+xml", include_bytes!("../pagina/icones.svg")),
+        "licencas.txt" => ("text/plain; charset=utf-8", include_bytes!("../pagina/licencas.txt")),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, tipo)], b).into_response()
+}
+async fn cabecalhos(r: axum::extract::Request, n: axum::middleware::Next) -> Response {
+    let mut r = n.run(r).await;
+    for (k, v) in [
+        ("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"),
+        ("x-content-type-options", "nosniff"), ("referrer-policy", "no-referrer"), ("cache-control", "no-store"),
+    ] { r.headers_mut().insert(k, HeaderValue::from_static(v)); }
+    r
+}
+
+fn rotas(p: Arc<Painel>) -> Router {
+    Router::new()
+        .route("/", get(pagina))
+        .route("/arquivos/{nome}", get(arquivo))
+        .route("/api/heartbeat", post(sinal))
+        .route("/api/sysinfo", post(dados))
+        .route("/api/sysinfo_ver", post(|| async { "1" }))
+        .route("/api/audit/{tipo}", post(conexao))
+        .route("/tec/entrar", post(tec_entrar))
+        .route("/tec/lista", get(tec_lista))
+        .route("/tec/sair", post(tec_sair))
+        .route("/adm/{acao}", post(adm))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(axum::middleware::from_fn(cabecalhos))
+        .with_state(p)
+}
+
+#[tokio::main]
+async fn main() {
+    let banco = std::env::args().nth(1).unwrap_or_else(|| "painel.db".into());
+    let porta: u16 = std::env::args().nth(2).and_then(|p| p.parse().ok()).unwrap_or(21114);
+    let c = banco::abrir(&banco).unwrap_or_else(|e| panic!("não abriu {banco}: {e}"));
+    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default() });
+    let ouvir = tokio::net::TcpListener::bind(("0.0.0.0", porta)).await.unwrap_or_else(|e| panic!("porta {porta}: {e}"));
+    println!("Painel em http://localhost:{porta}");
+    let r = rotas(p).into_make_service_with_connect_info::<SocketAddr>();
+    // No Windows, "localhost" tenta primeiro o endereço IPv6.
+    if let Ok(v6) = tokio::net::TcpListener::bind(("::1", porta)).await {
+        let r = r.clone();
+        tokio::spawn(async move { axum::serve(v6, r).await });
+    }
+    axum::serve(ouvir, r).await.unwrap_or_else(|e| panic!("o painel parou: {e}"));
+}

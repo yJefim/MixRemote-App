@@ -1,0 +1,44 @@
+//! Banco de dados do painel (SQLite).
+use rusqlite::{params, Connection, Result};
+
+const ESQUEMA: &str = "
+CREATE TABLE IF NOT EXISTS usuarios (
+  id INTEGER PRIMARY KEY, nome TEXT NOT NULL, usuario TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  senha TEXT NOT NULL, adm INTEGER NOT NULL DEFAULT 0, ativo INTEGER NOT NULL DEFAULT 1, visto INTEGER);
+CREATE TABLE IF NOT EXISTS entradas (
+  token TEXT PRIMARY KEY, usuario INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  adm INTEGER NOT NULL, programa TEXT NOT NULL DEFAULT '', expira INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS empresas (
+  id INTEGER PRIMARY KEY, nome TEXT NOT NULL UNIQUE COLLATE NOCASE, observacao TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS computadores (
+  id TEXT PRIMARY KEY, uuid TEXT NOT NULL DEFAULT '', empresa INTEGER REFERENCES empresas(id) ON DELETE SET NULL,
+  apelido TEXT NOT NULL DEFAULT '', nome TEXT NOT NULL DEFAULT '', usuario TEXT NOT NULL DEFAULT '',
+  sistema TEXT NOT NULL DEFAULT '', processador TEXT NOT NULL DEFAULT '', memoria TEXT NOT NULL DEFAULT '',
+  versao TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', visto INTEGER, criado INTEGER NOT NULL,
+  encerrar INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS conexoes (
+  id INTEGER PRIMARY KEY, computador TEXT NOT NULL REFERENCES computadores(id) ON DELETE CASCADE,
+  conexao INTEGER NOT NULL, tecnico TEXT NOT NULL DEFAULT '', programa TEXT NOT NULL DEFAULT '',
+  tipo INTEGER NOT NULL DEFAULT 0, inicio INTEGER NOT NULL, fim INTEGER);
+CREATE INDEX IF NOT EXISTS conexoes_abertas ON conexoes(computador) WHERE fim IS NULL;
+CREATE INDEX IF NOT EXISTS conexoes_inicio ON conexoes(inicio);
+";
+
+pub fn abrir(caminho: &str) -> Result<Connection> {
+    let c = Connection::open(caminho)?;
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
+    c.execute_batch(ESQUEMA)?;
+    Ok(c)
+}
+
+/// Fecha no histórico as conexões que o computador não informa mais.
+pub fn conferir_conexoes(c: &Connection, id: &str, abertas: &[i64], agora: i64) -> Result<()> {
+    let mut busca = c.prepare_cached("SELECT id, conexao FROM conexoes WHERE computador=?1 AND fim IS NULL AND inicio<?2")?;
+    let linhas: Vec<(i64, i64)> = busca.query_map(params![id, agora - 10], |l| Ok((l.get(0)?, l.get(1)?)))?.collect::<Result<_>>()?;
+    for (linha, conexao) in linhas {
+        if !abertas.contains(&conexao) {
+            c.execute("UPDATE conexoes SET fim=?1 WHERE id=?2", params![agora, linha])?;
+        }
+    }
+    Ok(())
+}

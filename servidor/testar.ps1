@@ -32,15 +32,22 @@ function Foto($nome) {
   Write-Host "FIMFOTO $nome"
 }
 
+# Painel administrativo, como o navegador deste computador faz.
+$sessao = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+function Painel($acao, $dados = @{}) {
+  $c = [Text.Encoding]::UTF8.GetBytes(($dados | ConvertTo-Json -Compress))
+  Invoke-RestMethod "http://localhost:21114/adm/$acao" -Method Post -Body $c -Headers @{ 'x-mixremote' = '1' } -WebSession $sessao
+}
+
 switch ($Etapa) {
   'servidor' {
-    foreach ($p in 'hbbs', 'hbbr') {
+    foreach ($p in 'hbbs', 'hbbr', 'mixremote-painel') {
       Conferir "$p ligado" (Get-Process $p)
       $dono = (Get-CimInstance Win32_Process -Filter "Name='$p.exe'" | Invoke-CimMethod -MethodName GetOwner).User
       Conferir "$p em conta limitada ($dono)" ($dono -eq 'LOCAL SERVICE')
     }
     Conferir 'porta UDP 21116' (Get-NetUDPEndpoint -LocalPort 21116)
-    Conferir 'regras do firewall' (@(Get-NetFirewallRule -DisplayName 'MixRemote Servidor*').Count -eq 3)
+    Conferir 'regras do firewall' (@(Get-NetFirewallRule -DisplayName 'MixRemote Servidor*').Count -eq 4)
     $quem = (Get-Acl $dados).Access.IdentityReference.Value | Sort-Object -Unique
     Conferir "chave protegida ($($quem -join ', '))" (-not ($quem -match 'Users|Everyone'))
     Stop-Process -Name hbbr -Force
@@ -65,7 +72,19 @@ switch ($Etapa) {
     Conferir 'gravação de tela desligada' ((Cliente '--option', 'enable-record-session') -eq 'N')
     Start-Process $exe; Start-Sleep 12
     Foto 'cliente'
-    @{ id = $id; senha = $senha; chave = $chave } | ConvertTo-Json | Set-Content $estado
+    # O Cliente se cadastra sozinho; a empresa é escolhida no painel e chega ao técnico.
+    $senhaPainel = [guid]::NewGuid().ToString('N')
+    Write-Host "::add-mask::$senhaPainel"
+    Painel 'criar' @{ nome = 'Administrador de teste'; usuario = 'teste'; senha = $senhaPainel } | Out-Null
+    Esperar 'Cliente apareceu sozinho no painel' 60 { (Painel 'tudo').computadores | Where-Object { $_.id -eq $id -and $_.ligado } } | Out-Null
+    foreach ($n in 'Padaria Exemplo', 'Clinica Modelo', 'Mercado Teste') { Painel 'empresa' @{ nome = $n } | Out-Null }
+    $empresa = ((Painel 'tudo').empresas | Where-Object nome -eq 'Padaria Exemplo').id
+    Painel 'computador' @{ id = $id; apelido = 'Caixa 02'; empresa = $empresa } | Out-Null
+    Painel 'usuario' @{ nome = 'Lucas Teste'; usuario = 'lucas'; senha = $senhaPainel } | Out-Null
+    $rede = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+    $fora = try { (Invoke-WebRequest "http://${rede}:21114/" -UseBasicParsing).StatusCode } catch { [int]$_.Exception.Response.StatusCode }
+    Conferir 'administração não abre pelo endereço da rede' ($fora -eq 403)
+    @{ id = $id; senha = $senha; chave = $chave; painel = $senhaPainel } | ConvertTo-Json | Set-Content $estado
   }
   'tecnico' {
     $e = Get-Content $estado -Raw | ConvertFrom-Json
@@ -74,8 +93,11 @@ switch ($Etapa) {
     $c = "$env:APPDATA\MixRemoteTecnico\config"
     New-Item -ItemType Directory $c -Force | Out-Null
     [IO.File]::WriteAllText("$c\MixRemoteTecnico2.toml", "[options]`ncustom-rendezvous-server = '$ip'`nkey = '$($e.chave)'`n")
+    $e2 = Invoke-RestMethod 'http://localhost:21114/tec/entrar' -Method Post -Body (@{ usuario = 'lucas'; senha = $e.painel } | ConvertTo-Json)
+    Write-Host "::add-mask::$($e2.token)"
+    [IO.File]::WriteAllText("$c\MixRemoteTecnico_local.toml", "[options]`nmix-token = '$($e2.token)'`nuser_info = '{`"name`":`"lucas`",`"display_name`":`"Lucas Teste`"}'`n")
     $inst = (Get-ChildItem programas -Recurse -Filter 'MixRemoteTecnico*.exe')[0].FullName
-    Start-Process $inst; Start-Sleep 25
+    Start-Process $inst; Start-Sleep 30
     Foto 'tecnico'
     $antes = Get-Date
     Start-Process $inst -ArgumentList '--connect', $e.id, '--password', $e.senha
@@ -85,13 +107,19 @@ switch ($Etapa) {
       Where-Object { $_.FullName -match 'MixRemoteCliente' -and $_.LastWriteTime -gt $antes }
     $cm = Get-CimInstance Win32_Process -Filter "Name='MixRemoteCliente.exe'" | Where-Object CommandLine -match '--cm'
     Conferir 'aviso de conexão aberto no Cliente' $cm
+    Painel 'entrar' @{ usuario = 'teste'; senha = $e.painel } | Out-Null
+    $pc = (Painel 'tudo').computadores | Where-Object id -eq $e.id
+    Conferir "painel mostra o técnico conectado ($($pc.tecnico))" ($pc.tecnico -eq 'Lucas Teste')
+    Painel 'encerrar' @{ id = $e.id } | Out-Null
+    Esperar 'painel encerra a sessão' 40 { $null -eq ((Painel 'tudo').computadores | Where-Object id -eq $e.id).tecnico } | Out-Null
+    Foto 'encerrado'
   }
   'remover' {
     $antes = (Get-Content "$dados\id_ed25519.pub" -Raw)
     ./servidor/instalar.ps1 -Endereco 'servidor.exemplo.invalid' | Out-Null
     Conferir 'reinstalar mantém a chave' ((Get-Content "$dados\id_ed25519.pub" -Raw) -eq $antes)
     ./servidor/instalar.ps1 -Remover
-    Conferir 'servidor removido' (-not (Get-Process hbbs, hbbr -ErrorAction SilentlyContinue) -and -not (Get-ScheduledTask 'MixRemote Servidor*' -ErrorAction SilentlyContinue))
+    Conferir 'servidor removido' (-not (Get-Process hbbs, hbbr, mixremote-painel -ErrorAction SilentlyContinue) -and -not (Get-ScheduledTask 'MixRemote Servidor*' -ErrorAction SilentlyContinue))
   }
   'registros' {
     Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'MixRemote|hbb' } | ForEach-Object { "$($_.Name) $($_.CommandLine)" -replace '(--password\s+)\S+', '$1***' }

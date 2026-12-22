@@ -1,0 +1,112 @@
+// Uso: node --test testes/painel.test.mjs  (depois de cargo build). Dados fictícios.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const PORTA = 21914, pasta = mkdtempSync(join(tmpdir(), "painel-"));
+const exe = process.env.PAINEL ?? `target/debug/mixremote-painel${process.platform === "win32" ? ".exe" : ""}`;
+let programa, cookie = "";
+function pedir(metodo, caminho, corpo, cab = {}) {
+  return new Promise((ok, falha) => {
+    const r = http.request({ host: "127.0.0.1", port: PORTA, method: metodo, path: caminho, headers: { host: `localhost:${PORTA}`, ...cab } }, (x) => {
+      let t = ""; x.on("data", (p) => (t += p)); x.on("end", () => { let j; try { j = JSON.parse(t); } catch {} ok({ s: x.statusCode, t, j, h: x.headers }); });
+    });
+    r.on("error", falha); r.end(corpo === undefined ? undefined : typeof corpo === "string" ? corpo : JSON.stringify(corpo));
+  });
+}
+const adm = (acao, v, cab = {}) => pedir("POST", `/adm/${acao}`, v, { "x-mixremote": "1", cookie, ...cab });
+const api = (acao, v) => pedir("POST", `/api/${acao}`, v);
+const tec = (token) => pedir("GET", "/tec/lista", undefined, { authorization: `Bearer ${token}` });
+const PC = { id: "123456789", uuid: "dXVpZC0x" };
+const SENHA = randomUUID(); // sorteada a cada teste
+
+before(async () => {
+  programa = spawn(exe, [join(pasta, "p.db"), String(PORTA)], { stdio: "inherit" });
+  for (let i = 0; i < 50; i++) { try { await pedir("GET", "/"); return; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+  throw new Error("o painel não abriu");
+});
+after(async () => { const fim = new Promise((r) => programa.on("exit", r)); programa.kill(); await fim; rmSync(pasta, { recursive: true, force: true }); });
+
+test("primeiro acesso cria um administrador só", async () => {
+  assert.equal((await adm("estado")).j.primeira, true);
+  assert.equal((await adm("tudo")).s, 401);
+  assert.equal((await adm("criar", { nome: "Ana", usuario: "ana", senha: "curta" })).s, 400);
+  const r = await adm("criar", { nome: "Ana Teste", usuario: "ana", senha: SENHA });
+  assert.equal(r.s, 200);
+  assert.match(r.h["set-cookie"][0], /HttpOnly; SameSite=Strict/);
+  cookie = r.h["set-cookie"][0].split(";")[0];
+  assert.equal((await adm("criar", { nome: "B", usuario: "b", senha: SENHA })).s, 400);
+  assert.equal((await adm("tudo")).j.usuarios.length, 1);
+});
+
+test("a administração recusa outro site e outro endereço", async () => {
+  assert.equal((await adm("tudo", undefined, { host: "outro.exemplo" })).s, 403);
+  assert.equal((await pedir("GET", "/", undefined, { host: "10.0.0.5:21114" })).s, 403);
+  assert.equal((await pedir("POST", "/adm/tudo", undefined, { cookie })).s, 403);
+  assert.equal((await adm("tudo", undefined, { cookie: "mix=errado" })).s, 401);
+});
+
+test("o Cliente aparece sozinho e ninguém assume o lugar dele", async () => {
+  assert.equal((await api("heartbeat", { ...PC, conns: [] })).j.sysinfo, true);
+  assert.equal((await api("sysinfo", { ...PC, hostname: "CAIXA-02", os: "Windows / Windows 11 Pro", username: "loja" })).t, "SYSINFO_UPDATED");
+  assert.deepEqual((await api("heartbeat", PC)).j, {});
+  await api("sysinfo", { id: PC.id, uuid: "b3V0cm8=", hostname: "INVASOR" });
+  const c = (await adm("tudo")).j.computadores[0];
+  assert.equal(c.nome, "CAIXA-02"); assert.equal(c.ligado, true); assert.equal(c.empresa, null);
+  assert.equal((await api("sysinfo", { id: "<b>", uuid: "x" })).s, 400);
+  assert.equal((await api("heartbeat", "x".repeat(70_000))).s, 413);
+});
+
+test("a empresa cadastrada chega ao técnico, e só com senha", async () => {
+  assert.equal((await adm("empresa", { nome: "Padaria Exemplo" })).s, 200);
+  assert.equal((await adm("empresa", { nome: "padaria exemplo" })).s, 400);
+  const empresa = (await adm("tudo")).j.empresas[0].id;
+  assert.equal((await adm("usuario", { nome: "Lucas Teste", usuario: "lucas", senha: SENHA })).s, 200);
+  assert.equal((await tec("nada")).s, 401);
+  assert.equal((await pedir("POST", "/tec/entrar", { usuario: "lucas", senha: "errada" })).s, 401);
+  const e = await pedir("POST", "/tec/entrar", { usuario: "lucas", senha: SENHA, programa: "987654321" });
+  assert.equal(e.j.nome, "Lucas Teste");
+  globalThis.token = e.j.token;
+  assert.equal((await tec(token)).j.computadores.length, 0, "sem empresa não aparece");
+  await adm("computador", { id: PC.id, apelido: "Caixa 02", empresa });
+  const l = (await tec(token)).j;
+  assert.equal(l.empresas[0].nome, "Padaria Exemplo"); assert.equal(l.computadores[0].apelido, "Caixa 02");
+  assert.equal((await adm("tudo", undefined, { cookie: `mix=${token}` })).s, 401, "técnico não administra");
+  assert.equal((await adm("entrar", { usuario: "lucas", senha: SENHA })).s, 401);
+});
+
+test("a conexão mostra o técnico e pode ser encerrada", async () => {
+  const conn = { ...PC, conn_id: 7 };
+  assert.equal((await api("audit/conn", { ...conn, action: "new" })).t, "");
+  assert.equal((await api("audit/conn", { ...conn, peer: ["987654321", "PC-DO-LUCAS"], type: 0 })).t, "");
+  assert.equal((await adm("tudo")).j.computadores[0].tecnico, "Lucas Teste");
+  assert.equal((await adm("encerrar", { id: PC.id })).s, 200);
+  assert.deepEqual((await api("heartbeat", { ...PC, conns: [7] })).j, { disconnect: [7] });
+  assert.deepEqual((await api("heartbeat", { ...PC, conns: [7] })).j, {});
+  await api("audit/conn", { ...conn, action: "close" });
+  assert.equal((await adm("tudo")).j.computadores[0].tecnico, null);
+  const h = (await adm("historico")).j;
+  assert.equal(h.length, 1); assert.ok(h[0].fim);
+});
+
+test("acesso desativado cai na hora e muitas tentativas bloqueiam", async () => {
+  const u = (await adm("tudo")).j.usuarios.find((x) => x.usuario === "lucas");
+  await adm("usuario", { id: u.id, nome: u.nome, usuario: u.usuario, ativo: false });
+  assert.equal((await tec(token)).s, 401);
+  const eu = (await adm("tudo")).j.eu;
+  assert.equal((await adm("usuario-apagar", { id: eu })).s, 400);
+  let s;
+  for (let i = 0; i < 6; i++) s = (await pedir("POST", "/tec/entrar", { usuario: "ana", senha: "x" })).s;
+  assert.equal(s, 429);
+});
+
+test("apagar a empresa não apaga o computador", async () => {
+  await adm("empresa-apagar", { id: (await adm("tudo")).j.empresas[0].id });
+  const t = (await adm("tudo")).j;
+  assert.equal(t.empresas.length, 0); assert.equal(t.computadores[0].empresa, null);
+});

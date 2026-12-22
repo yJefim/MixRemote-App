@@ -5,10 +5,11 @@ name: MixRemote
 
 on:
   push:
-    branches: [main]
+    # No ramo "testes" roda só a parte rápida: análise e fotos das telas.
+    branches: [main, testes]
     tags: ["v*"]
     # Não mexem nos programas: gerar tudo de novo levaria mais de 20 minutos.
-    paths-ignore: ["servidor/**", ".github/workflows/teste-windows.yml", "*.md"]
+    paths-ignore: ["servidor/**", ".github/workflows/teste-windows.yml", ".github/workflows/painel.yml", "*.md"]
   pull_request:
   workflow_dispatch:
 
@@ -175,15 +176,26 @@ jobs:
         working-directory: flutter
         run: |
           dart analyze --format=machine lib > "$RUNNER_TEMP/analise.txt" || true
-          grep -E '^(WARNING|INFO)\|.*marca' "$RUNNER_TEMP/analise.txt" || true
+          grep -E '^(WARNING|INFO)\|.*(marca|mix/)' "$RUNNER_TEMP/analise.txt" || true
           tail -n 1 "$RUNNER_TEMP/analise.txt"
           if [ ! -s "$RUNNER_TEMP/analise.txt" ]; then echo "::error::A análise não rodou"; exit 1; fi
           if grep -E '^ERROR\|' "$RUNNER_TEMP/analise.txt"; then exit 1; fi
           echo "Nenhum erro de Dart"
+      - name: Fotos das telas
+        working-directory: flutter
+        run: |
+          flutter test --update-goldens test/mix_telas_test.dart || falhou=1
+          # As fotos saem no registro porque os dados são fictícios.
+          for f in test/fotos/*.png; do
+            [ -f "$f" ] || continue
+            base64 -w 4000 "$f" | sed "s/^/F64 $(basename "$f" .png) /"
+          done
+          exit ${falhou:-0}
 
   windows:
     name: Windows x64 (${{ matrix.variante }})
     needs: [ponte, dart]
+    if: github.ref != 'refs/heads/testes'
     runs-on: windows-2022
     timeout-minutes: 240
     strategy:

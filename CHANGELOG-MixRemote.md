@@ -2,6 +2,14 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.4.0 (22/12/2026)
+
+- **Painel administrativo** novo, em `servidor/painel/`: cadastro de empresas, computadores e técnicos, histórico de conexões e botão para encerrar uma sessão. Instala junto com o servidor e só abre no computador dele.
+- **MixRemote Técnico** com tela nova: as empresas do painel aparecem no menu, com busca, situação de cada computador, recentes, favoritos e conexão pelo ID. O técnico entra com o usuário criado no painel.
+- **MixRemote Cliente** com tela nova: ID, senha temporária e permissões. Depois de instalado, o computador aparece sozinho no painel.
+- A janela de aviso do Cliente mostra o nome do técnico que entrou.
+- O teste automático em Windows confere também o painel. Só o que passa no teste é publicado para baixar.
+
 ## beta 0.3.1 (22/12/2026)
 
 - O teste em Windows não é mais interrompido pela geração dos programas.
