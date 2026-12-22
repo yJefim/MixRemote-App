@@ -1,0 +1,61 @@
+# Teste de ponta a ponta em um Windows emprestado pelo GitHub: instala o servidor e o Cliente,
+# e o Técnico acessa o Cliente pelo ID. Tudo é apagado no fim, com a máquina.
+name: Teste em Windows
+
+on:
+  push:
+    branches: [main]
+    paths: ["servidor/**", ".github/workflows/teste-windows.yml"]
+  workflow_run:
+    workflows: [MixRemote]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: teste-windows
+  cancel-in-progress: true
+
+jobs:
+  teste:
+    name: Servidor, Cliente e Técnico
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        # A mesma versão do PowerShell que vem no Windows 10 e 11.
+        shell: powershell
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Baixar os programas da última geração
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXECUCAO: ${{ github.event.workflow_run.id }}
+        run: |
+          $n = $env:EXECUCAO
+          if (-not $n) { $n = gh run list -R $env:GITHUB_REPOSITORY -w MixRemote -b main -s success -L 1 --json databaseId --jq '.[0].databaseId' }
+          gh run download $n -R $env:GITHUB_REPOSITORY -p 'MixRemote*' -D programas
+          Get-ChildItem programas -Recurse -Filter *.exe | Select-Object Name, Length
+      - name: Instalar o servidor
+        run: |
+          $ip = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+          ./servidor/instalar.ps1 -Endereco $ip
+          Get-Content servidor/configuracao-dos-programas.txt
+      - name: Conferir o servidor
+        run: ./servidor/testar.ps1 -Etapa servidor
+      - name: Instalar o Cliente
+        run: ./servidor/testar.ps1 -Etapa cliente
+      - name: Conectar com o Técnico
+        run: ./servidor/testar.ps1 -Etapa tecnico
+      - name: Repetir a instalação e remover o servidor
+        run: ./servidor/testar.ps1 -Etapa remover
+      - name: Registros
+        if: always()
+        run: ./servidor/testar.ps1 -Etapa registros

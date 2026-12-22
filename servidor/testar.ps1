@@ -1,0 +1,101 @@
+﻿# Usado só pelo workflow "Teste em Windows". Não rode no computador de ninguém: instala e remove programas.
+param([ValidateSet('servidor', 'cliente', 'tecnico', 'remover', 'registros')][string]$Etapa)
+$ErrorActionPreference = 'Stop'
+if (-not $env:GITHUB_ACTIONS) { throw 'Este teste só roda no GitHub.' }
+$exe = "$env:ProgramFiles\MixRemoteCliente\MixRemoteCliente.exe"
+$dados = "$env:ProgramData\MixRemote Servidor"
+$estado = Join-Path $env:RUNNER_TEMP 'estado.json'
+
+function Conferir($nome, $certo) { if ($certo) { Write-Host "OK    $nome" } else { throw "FALHOU: $nome" } }
+function Esperar($nome, $segundos, [scriptblock]$teste) {
+  $fim = (Get-Date).AddSeconds($segundos)
+  while ((Get-Date) -lt $fim) { $r = & $teste; if ($r) { Write-Host "OK    $nome"; return $r }; Start-Sleep 2 }
+  throw "FALHOU: $nome"
+}
+# O programa é de janela: a saída só aparece redirecionada para arquivo.
+function Cliente([string[]]$argumentos) {
+  $s = Join-Path $env:RUNNER_TEMP 'saida.txt'
+  $p = Start-Process $exe -ArgumentList $argumentos -RedirectStandardOutput $s -PassThru
+  if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Sem resposta: $($argumentos[0])" }
+  "$(Get-Content $s -Raw)".Trim()
+}
+function Foto($nome) {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $t = [Windows.Forms.SystemInformation]::VirtualScreen
+  $b = New-Object Drawing.Bitmap $t.Width, $t.Height
+  $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen($t.Location, [Drawing.Point]::Empty, $t.Size)
+  $m = New-Object IO.MemoryStream
+  $b.Save($m, [Drawing.Imaging.ImageFormat]::Png)
+  Write-Host "FOTO $nome $($t.Width)x$($t.Height)"
+  $x = [Convert]::ToBase64String($m.ToArray())
+  for ($i = 0; $i -lt $x.Length; $i += 4000) { Write-Host "F64 $nome $($x.Substring($i, [Math]::Min(4000, $x.Length - $i)))" }
+  Write-Host "FIMFOTO $nome"
+}
+
+switch ($Etapa) {
+  'servidor' {
+    foreach ($p in 'hbbs', 'hbbr') {
+      Conferir "$p ligado" (Get-Process $p)
+      $dono = (Get-CimInstance Win32_Process -Filter "Name='$p.exe'" | Invoke-CimMethod -MethodName GetOwner).User
+      Conferir "$p em conta limitada ($dono)" ($dono -eq 'LOCAL SERVICE')
+    }
+    Conferir 'porta UDP 21116' (Get-NetUDPEndpoint -LocalPort 21116)
+    Conferir 'regras do firewall' (@(Get-NetFirewallRule -DisplayName 'MixRemote Servidor*').Count -eq 3)
+    $quem = (Get-Acl $dados).Access.IdentityReference.Value | Sort-Object -Unique
+    Conferir "chave protegida ($($quem -join ', '))" (-not ($quem -match 'Users|Everyone'))
+    Stop-Process -Name hbbr -Force
+    Start-ScheduledTask -TaskName 'MixRemote Servidor hbbr'
+    Esperar 'hbbr volta a ligar' 20 { Get-Process hbbr -ErrorAction SilentlyContinue } | Out-Null
+  }
+  'cliente' {
+    $inst = (Get-ChildItem programas -Recurse -Filter 'MixRemoteCliente*.exe')[0].FullName
+    Start-Process $inst -ArgumentList '--silent-install'
+    Esperar 'Cliente instalado' 120 { (Test-Path $exe) -and (Get-Service MixRemoteCliente -ErrorAction SilentlyContinue).Status -eq 'Running' } | Out-Null
+    Start-Sleep 10
+    Conferir 'não instala o RustDesk oficial' (-not (Test-Path "$env:ProgramFiles\RustDesk"))
+    $config = (Get-Content servidor\configuracao-dos-programas.txt)[-1]
+    Cliente '--config', $config | Out-Null
+    Start-Sleep 3
+    $chave = (Get-Content "$dados\id_ed25519.pub" -Raw).Trim()
+    Conferir 'configuração importada' ((Cliente '--option', 'key') -eq $chave)
+    $senha = 'T' + [guid]::NewGuid().ToString('N').Substring(0, 15)
+    Write-Host "::add-mask::$senha"
+    Conferir 'senha permanente aceita' ((Cliente '--password', $senha) -match 'Done')
+    $id = Esperar 'Cliente tem ID' 40 { $i = Cliente '--get-id'; if ($i -match '^\d{6,}$') { $i } }
+    Conferir 'gravação de tela desligada' ((Cliente '--option', 'enable-record-session') -eq 'N')
+    Start-Process $exe; Start-Sleep 12
+    Foto 'cliente'
+    @{ id = $id; senha = $senha; chave = $chave } | ConvertTo-Json | Set-Content $estado
+  }
+  'tecnico' {
+    $e = Get-Content $estado -Raw | ConvertFrom-Json
+    $ip = ((Get-Content servidor\configuracao-dos-programas.txt)[0] -split ': ')[1]
+    Get-Process MixRemoteCliente | Where-Object MainWindowHandle -ne 0 | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+    $c = "$env:APPDATA\MixRemoteTecnico\config"
+    New-Item -ItemType Directory $c -Force | Out-Null
+    [IO.File]::WriteAllText("$c\MixRemoteTecnico2.toml", "[options]`ncustom-rendezvous-server = '$ip'`nkey = '$($e.chave)'`n")
+    $inst = (Get-ChildItem programas -Recurse -Filter 'MixRemoteTecnico*.exe')[0].FullName
+    Start-Process $inst; Start-Sleep 25
+    Foto 'tecnico'
+    $antes = Get-Date
+    Start-Process $inst -ArgumentList '--connect', $e.id, '--password', $e.senha
+    Start-Sleep 25
+    Foto 'conectado'
+    $log = Get-ChildItem "$env:ProgramData", "$env:APPDATA", "$env:SystemRoot\ServiceProfiles\LocalService\AppData\Roaming" -Recurse -Filter '*.log' -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match 'MixRemoteCliente' -and $_.LastWriteTime -gt $antes }
+    $cm = Get-CimInstance Win32_Process -Filter "Name='MixRemoteCliente.exe'" | Where-Object CommandLine -match '--cm'
+    Conferir 'aviso de conexão aberto no Cliente' $cm
+  }
+  'remover' {
+    $antes = (Get-Content "$dados\id_ed25519.pub" -Raw)
+    ./servidor/instalar.ps1 -Endereco 'servidor.exemplo.invalid' | Out-Null
+    Conferir 'reinstalar mantém a chave' ((Get-Content "$dados\id_ed25519.pub" -Raw) -eq $antes)
+    ./servidor/instalar.ps1 -Remover
+    Conferir 'servidor removido' (-not (Get-Process hbbs, hbbr -ErrorAction SilentlyContinue) -and -not (Get-ScheduledTask 'MixRemote Servidor*' -ErrorAction SilentlyContinue))
+  }
+  'registros' {
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'MixRemote|hbb' } | ForEach-Object { "$($_.Name) $($_.CommandLine)" -replace '(--password\s+)\S+', '$1***' }
+    Get-ChildItem "$env:APPDATA\MixRemoteTecnico\log", "$env:APPDATA\MixRemoteCliente\log", "$env:SystemRoot\ServiceProfiles\LocalService\AppData\Roaming\MixRemoteCliente\log" -Recurse -Filter *.log -ErrorAction SilentlyContinue |
+      ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
+  }
+}

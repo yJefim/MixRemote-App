@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # Não mexem nos programas: gerar tudo de novo levaria mais de 20 minutos.
+    paths-ignore: ["servidor/**", ".github/workflows/teste-windows.yml", "*.md"]
   pull_request:
   workflow_dispatch:
 
