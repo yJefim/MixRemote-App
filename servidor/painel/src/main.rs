@@ -1,8 +1,9 @@
 //! Painel administrativo do MixRemote. Atende na porta 21114, onde os programas já procuram por ele:
 //! `/api/*`  avisos que o MixRemote Cliente envia sozinho (está ligado, dados do computador, conexões);
-//! `/tec/*`  lista de empresas e computadores para o MixRemote Técnico;
+//! `/tec/pedido`  pedidos cifrados do MixRemote Técnico;
 //! `/adm/*`  cadastro, só pelo navegador do próprio computador do servidor.
 mod banco;
+mod cofre;
 mod porta;
 mod seguranca;
 
@@ -17,7 +18,7 @@ use axum::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::{net::{IpAddr, SocketAddr}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::VecDeque, net::{IpAddr, SocketAddr}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// O Cliente avisa a cada 15 segundos. Três avisos perdidos: desligado.
@@ -33,7 +34,7 @@ const MAX_POR_DIA_SEM_EMPRESA: i64 = 50;
 /// Cada conferência de senha usa 19 MB de memória.
 const MAX_CONFERENCIAS: usize = 2;
 
-struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore }
+struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore, cofre: cofre::Cofre, feitos: Mutex<VecDeque<[u8; 32]>> }
 type E = State<Arc<Painel>>;
 
 struct Erro(StatusCode, String);
@@ -259,39 +260,50 @@ fn computadores(c: &Connection, pode: &Pode, tudo: bool) -> Result<Vec<Value>, E
 
 // ---------------------------------------------------------------- MixRemote Técnico
 
-fn token_tec(h: &HeaderMap) -> &str {
-    h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("")
+/// Pedido cifrado do Técnico. A resposta volta cifrada para o mesmo programa, inclusive a de erro.
+async fn tec(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
+    let Some(x) = p.cofre.abrir(&b) else { return erro("Pedido inválido.") };
+    let v = &x.pedido;
+    let (acao, corpo, token) = (v["acao"].as_str().unwrap_or(""), &v["corpo"], v["token"].as_str().unwrap_or(""));
+    let _vaga = if acao == "entrar" { Some(vaga(&p).await?) } else { None };
+    let r = tokio::task::block_in_place(|| match acao {
+        "entrar" => entrar(&p, corpo, false, ip(a)).map(|(t, q)| json!({ "token": t, "nome": q.nome, "usuario": q.usuario })),
+        "lista" => tec_lista(&p, token),
+        "computador" => tec_computador(&p, token, corpo, x.unico),
+        "sair" => p.banco.lock().unwrap().execute("DELETE FROM entradas WHERE token=?1 AND adm=0", [seguranca::resumo(token)])
+            .map(|_| json!({})).map_err(Erro::from),
+        _ => Err(Erro(StatusCode::NOT_FOUND, "Atualize o servidor do MixRemote.".into())),
+    });
+    let (s, v) = match r { Ok(v) => (200, v), Err(e) => (e.0.as_u16(), json!({ "erro": e.1 })) };
+    x.responder(s, &v).map(IntoResponse::into_response).ok_or(Erro(StatusCode::INTERNAL_SERVER_ERROR, "Tente de novo.".into()))
 }
-async fn tec_entrar(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
-    let v = corpo(&b)?;
-    let _vaga = vaga(&p).await?;
-    let (token, q) = tokio::task::block_in_place(|| entrar(&p, &v, false, ip(a)))?;
-    ok(json!({ "token": token, "nome": q.nome, "usuario": q.usuario }))
-}
-async fn tec_lista(State(p): E, h: HeaderMap) -> R {
+/// Os programas até a beta 0.5.1 mandavam a senha sem cifrar.
+async fn tec_antigo() -> R { Err(Erro(StatusCode::GONE, "Atualize o MixRemote Técnico deste computador.".into())) }
+
+fn tec_lista(p: &Painel, token: &str) -> Result<Value, Erro> {
     let c = p.banco.lock().unwrap();
-    let q = quem(&c, token_tec(&h), false)?;
+    let q = quem(&c, token, false)?;
     c.execute("UPDATE usuarios SET visto=?1 WHERE id=?2", params![agora(), q.id])?;
     let pode = pode(&c, q.id)?;
-    ok(json!({ "nome": q.nome, "usuario": q.usuario, "agora": agora(), "pode": { "conectar": pode.conectar, "editar": pode.editar },
+    Ok(json!({ "nome": q.nome, "usuario": q.usuario, "agora": agora(), "pode": { "conectar": pode.conectar, "editar": pode.editar },
         "empresas": empresas(&c, &pode)?, "computadores": computadores(&c, &pode, false)? }))
 }
 /// Nome e empresa do computador, por quem tem essa permissão e só dentro das empresas que vê.
-async fn tec_computador(State(p): E, h: HeaderMap, b: Bytes) -> R {
-    let v = corpo(&b)?;
+fn tec_computador(p: &Painel, token: &str, v: &Value, unico: [u8; 32]) -> Result<Value, Erro> {
     let c = p.banco.lock().unwrap();
-    let pode = pode(&c, quem(&c, token_tec(&h), false)?.id)?;
+    let pode = pode(&c, quem(&c, token, false)?.id)?;
     if !pode.editar { return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite mudar o computador.".into())); }
+    // Quem gravou o pedido na rede não consegue ler, mas poderia mandar de novo.
+    let mut feitos = p.feitos.lock().unwrap();
+    if feitos.contains(&unico) { return erro("Pedido repetido."); }
+    if feitos.len() >= 10_000 { feitos.pop_front(); }
+    feitos.push_back(unico);
     let n = c.execute(
         "UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3 AND empresa IS NOT NULL AND EXISTS (SELECT 1 FROM empresas WHERE id=?2)
            AND (?4 OR (empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5) AND ?2 IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5)))",
-        params![texto(&v, "apelido", 80), v["empresa"].as_i64(), texto(&v, "id", 24), pode.todas, pode.perfil])?;
+        params![texto(v, "apelido", 80), v["empresa"].as_i64(), texto(v, "id", 24), pode.todas, pode.perfil])?;
     if n == 0 { return erro("Esse computador ou essa empresa não está mais na sua lista."); }
-    ok(json!({}))
-}
-async fn tec_sair(State(p): E, h: HeaderMap) -> R {
-    p.banco.lock().unwrap().execute("DELETE FROM entradas WHERE token=?1 AND adm=0", [seguranca::resumo(token_tec(&h))])?;
-    ok(json!({}))
+    Ok(json!({}))
 }
 
 // ---------------------------------------------------------------- administração
@@ -540,10 +552,8 @@ fn rotas(p: Arc<Painel>) -> Router {
         .route("/api/sysinfo", post(dados))
         .route("/api/sysinfo_ver", post(|| async { "1" }))
         .route("/api/audit/{tipo}", post(conexao))
-        .route("/tec/entrar", post(tec_entrar))
-        .route("/tec/lista", get(tec_lista))
-        .route("/tec/computador", post(tec_computador))
-        .route("/tec/sair", post(tec_sair))
+        .route("/tec/pedido", post(tec))
+        .route("/tec/{acao}", get(tec_antigo).post(tec_antigo))
         .route("/adm/{acao}", post(adm))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn(cabecalhos))
@@ -562,7 +572,7 @@ async fn main() {
         }
         return;
     }
-    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS) });
+    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS), cofre: cofre::Cofre::novo(&banco), feitos: Default::default() });
     let (copia, nome) = (p.clone(), banco.clone());
     std::thread::spawn(move || loop {
         if let Err(e) = banco::copiar(&copia.banco.lock().unwrap(), &nome) { eprintln!("cópia do cadastro: {e}"); }

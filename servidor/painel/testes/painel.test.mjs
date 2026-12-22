@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { connect } from "node:net";
 import { randomUUID } from "node:crypto";
+import { fechar, nacl } from "./cofre.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -22,12 +23,19 @@ function pedir(metodo, caminho, corpo, cab = {}, porta = PORTA) {
 }
 const adm = (acao, v, cab = {}) => pedir("POST", `/adm/${acao}`, v, { "x-mixremote": "1", cookie, ...cab });
 const api = (acao, v) => pedir("POST", `/api/${acao}`, v);
-const tec = (token) => pedir("GET", "/tec/lista", undefined, { authorization: `Bearer ${token}` });
+const chave = nacl.sign.keyPair(), publica = Buffer.from(chave.publicKey).toString("base64");
+/** Como o programa faz: tudo cifrado para a chave do servidor. */
+async function tecnico(acao, corpo = {}, token = "") {
+  const x = fechar(publica, { acao, corpo, token }), r = x.abrir((await pedir("POST", "/tec/pedido", x.corpo)).t);
+  return { s: r.s, j: r.v };
+}
+const tec = (token) => tecnico("lista", {}, token);
 const perfil = async (nome) => (await adm("tudo")).j.perfis.find((p) => p.nome === nome).id;
 const PC = { id: "123456789", uuid: "dXVpZC0x" };
 const SENHA = randomUUID(); // sorteada a cada teste
 
 async function ligar() {
+  writeFileSync(join(pasta, "id_ed25519"), Buffer.from(chave.secretKey).toString("base64"));
   programa = spawn(exe, [join(pasta, "p.db"), String(PORTA)], { stdio: "inherit" });
   for (let i = 0; i < 50; i++) { try { await pedir("GET", "/"); return; } catch { await new Promise((r) => setTimeout(r, 100)); } }
   throw new Error("o painel não abriu");
@@ -72,8 +80,8 @@ test("a empresa cadastrada chega ao técnico, e só com senha", async () => {
   const empresa = (await adm("tudo")).j.empresas[0].id;
   assert.equal((await adm("usuario", { nome: "Lucas Teste", usuario: "lucas", senha: SENHA, perfil: await perfil("Técnico") })).s, 200);
   assert.equal((await tec("nada")).s, 401);
-  assert.equal((await pedir("POST", "/tec/entrar", { usuario: "lucas", senha: "errada" })).s, 401);
-  const e = await pedir("POST", "/tec/entrar", { usuario: "lucas", senha: SENHA, programa: "987654321" });
+  assert.equal((await tecnico("entrar", { usuario: "lucas", senha: "errada" })).s, 401);
+  const e = await tecnico("entrar", { usuario: "lucas", senha: SENHA, programa: "987654321" });
   assert.equal(e.j.nome, "Lucas Teste");
   globalThis.token = e.j.token;
   assert.equal((await tec(token)).j.computadores.length, 0, "sem empresa não aparece");
@@ -105,7 +113,7 @@ test("acesso desativado cai na hora e muitas tentativas bloqueiam", async () => 
   const eu = (await adm("tudo")).j.eu;
   assert.equal((await adm("usuario-apagar", { id: eu })).s, 400);
   let s;
-  for (let i = 0; i < 6; i++) s = (await pedir("POST", "/tec/entrar", { usuario: "ana", senha: "x" })).s;
+  for (let i = 0; i < 6; i++) s = (await tecnico("entrar", { usuario: "ana", senha: "x" })).s;
   assert.equal(s, 429);
 });
 
@@ -203,8 +211,8 @@ test("o perfil define as empresas e o que o técnico pode fazer", async () => {
   assert.equal((await adm("perfil", { nome: "Só A", conectar: true, empresas: [a] })).s, 200);
   const soA = await perfil("Só A");
   assert.equal((await adm("usuario", { nome: "Bia", usuario: "bia", senha: SENHA, perfil: soA })).s, 200);
-  const token = (await pedir("POST", "/tec/entrar", { usuario: "bia", senha: SENHA })).j.token;
-  const mudar = (v) => pedir("POST", "/tec/computador", v, { authorization: `Bearer ${token}` });
+  const token = (await tecnico("entrar", { usuario: "bia", senha: SENHA })).j.token;
+  const mudar = (v) => tecnico("computador", v, token);
   let l = (await tec(token)).j;
   assert.deepEqual(l.pode, { conectar: true, editar: false });
   assert.deepEqual(l.empresas.map((e) => e.nome), ["Loja A"]); assert.deepEqual(l.computadores.map((c) => c.id), ["300000001"]);
@@ -239,9 +247,9 @@ test("a senha antiga não abre nada depois da troca, nem com uma entrada em anda
   await adm("usuario", { ...dela, senha: SENHA });
   const id = (await adm("tudo")).j.usuarios.find((u) => u.usuario === "caio").id, abertos = [];
   let fim = false;
-  const insistir = async () => { while (!fim) { const r = await pedir("POST", "/tec/entrar", { usuario: "caio", senha: SENHA }); if (r.s !== 200) break; abertos.push(r.j.token); } };
+  const insistir = async () => { while (!fim) { const r = await tecnico("entrar", { usuario: "caio", senha: SENHA }); if (r.s !== 200) break; abertos.push(r.j.token); } };
   const lacos = [insistir(), insistir(), insistir()];
-  await new Promise((r) => setTimeout(r, 500));
+  for (let i = 0; i < 100 && !abertos.length; i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal((await adm("usuario", { ...dela, id, senha: randomUUID() })).s, 200);
   setTimeout(() => (fim = true), 2000);
   await Promise.all(lacos);
@@ -272,4 +280,22 @@ test("um aparelho da rede não prende mais de 64 conexões", { skip: !daRede && 
   presas.forEach((s) => s.destroy());
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(await new Promise((ok, falha) => http.get({ host: daRede, port: PORTA, path: "/arquivos/logo.png" }, (x) => { x.resume(); ok(x.statusCode); }).on("error", falha)), 200, "ao soltar, volta a atender");
+});
+
+test("o pedido do técnico só abre com a chave do servidor", async () => {
+  const x = fechar(publica, { acao: "entrar", corpo: { usuario: "bia", senha: SENHA } });
+  assert.ok(!Buffer.from(x.corpo, "base64").includes(SENHA));
+  const r = await pedir("POST", "/tec/pedido", x.corpo), v = x.abrir(r.t);
+  assert.equal(v.s, 200); assert.ok(!r.t.includes(v.v.token));
+  const errado = fechar(Buffer.from(nacl.sign.keyPair().publicKey).toString("base64"), { acao: "lista" });
+  assert.equal((await pedir("POST", "/tec/pedido", errado.corpo)).s, 400);
+  assert.equal((await pedir("POST", "/tec/pedido", "x")).s, 400);
+  assert.equal((await pedir("POST", "/tec/entrar", { usuario: "bia", senha: SENHA })).s, 410, "o caminho antigo, sem cifrar, acabou");
+  await adm("empresa", { nome: "Loja C" });
+  const e = (await adm("tudo")).j.empresas.find((z) => z.nome === "Loja C").id;
+  await adm("computador", { id: "300000003", empresa: e, novo: true });
+  await adm("perfil", { id: await perfil("Só A"), nome: "Só A", editar: true, todas: true });
+  const m = fechar(publica, { acao: "computador", token: v.v.token, corpo: { id: "300000003", apelido: "Um", empresa: e } });
+  assert.equal(m.abrir((await pedir("POST", "/tec/pedido", m.corpo)).t).s, 200);
+  assert.equal(m.abrir((await pedir("POST", "/tec/pedido", m.corpo)).t).s, 400, "repetir o mesmo pedido não vale");
 });

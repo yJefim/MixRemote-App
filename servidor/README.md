@@ -29,7 +29,7 @@ O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a m
 - `POST /api/heartbeat`: o Cliente avisa a cada 15 segundos que está ligado (a cada 3 durante uma conexão). Leva também o uso de processador, memória e discos; só a última medida é guardada. A resposta pode pedir para encerrar as conexões.
 - `POST /api/sysinfo`: nome do computador, usuário, Windows, memória e versão.
 - `POST /api/audit/conn`: início e fim de cada conexão. Registra, por computador, até 20 conexões abertas ao mesmo tempo e 500 por dia (50 enquanto não tiver empresa).
-- `/tec/entrar`, `/tec/lista`, `/tec/computador`, `/tec/sair`: usados pelo MixRemote Técnico.
+- `POST /tec/pedido`: pedidos do MixRemote Técnico (entrar, lista, computador, sair), cifrados dos dois lados.
 - `/adm/*`: usados pela página do painel. Respondem só a este computador.
 
 ## Segurança
@@ -42,7 +42,9 @@ O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a m
 - Desativar um técnico corta o painel, mas não as senhas fixas que ele já sabe: troque as dos clientes que ele atendia.
 - Computador novo fica sem empresa e não aparece para os técnicos até o administrador escolher.
 - Os perfis de acesso são conferidos no servidor a cada pedido. Quem souber o ID e a senha fixa ainda conecta sem o painel, porque a ligação não passa por ele.
-- **Limite atual:** a porta 21114 não usa criptografia. Por isso o firewall só a libera na rede local. Antes de abrir para a internet, é preciso colocar HTTPS.
+- Os pedidos do Técnico vão cifrados com a chave pública do servidor, que o programa já tem. Senha e lista não passam abertas na rede, e a resposta de um servidor falso é recusada. O Técnico anterior à beta 0.6.0 não entra mais.
+- **Limite atual:** os avisos do Cliente (nome do computador, usuário, IP, desempenho) ainda passam abertos na porta 21114. Um servidor falso só consegue encerrar uma conexão ou deixar o computador parecer desligado. Por isso o firewall só libera a porta na rede local.
+- Guarde uma cópia protegida de `id_ed25519` fora deste computador. Quem tiver essa chave se passa pelo servidor; quem a perder precisa reconfigurar todos os programas.
 - O cadastro fica em `C:\ProgramData\MixRemote Servidor\painel.db`, protegido para administradores. Ele não vai para o GitHub.
 
 ## Desenvolver

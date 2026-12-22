@@ -38,6 +38,7 @@ ALTER TABLE usuarios ADD COLUMN perfil INTEGER REFERENCES perfis(id) ON DELETE R
 ALTER TABLE computadores ADD COLUMN desempenho TEXT;
 INSERT INTO perfis (nome, conectar, editar, todas) VALUES ('Consulta',0,0,1), ('Técnico',1,0,1), ('Supervisor',1,1,1);
 UPDATE usuarios SET perfil=(SELECT id FROM perfis WHERE nome='Técnico') WHERE adm=0;
+DELETE FROM entradas WHERE adm=0; -- os acessos antigos passaram pela rede sem cifrar
 PRAGMA user_version=1;
 COMMIT;
 ";

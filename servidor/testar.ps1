@@ -79,6 +79,7 @@ switch ($Etapa) {
     Write-Host "::add-mask::$senhaPainel"
     Painel 'criar' @{ nome = 'Administrador de teste'; usuario = 'teste'; senha = $senhaPainel } | Out-Null
     Esperar 'Cliente apareceu sozinho no painel' 60 { (Painel 'tudo').computadores | Where-Object { $_.id -eq $id -and $_.ligado } } | Out-Null
+    Conferir 'acesso direto por IP fechado no Cliente' (-not (Get-NetTCPConnection -State Listen -LocalPort 21118 -ErrorAction SilentlyContinue))
     $medida = Esperar 'desempenho do computador no painel' 60 { ((Painel 'tudo').computadores | Where-Object { $_.id -eq $id -and $null -ne $_.desempenho.cpu.uso }).desempenho }
     $medida | ConvertTo-Json -Depth 6
     Conferir 'processador, memória e disco informados' ($medida.cpu.modelo -and $medida.memoria.total -gt 0 -and ($medida.discos.volumes | Where-Object letra -eq 'C'))
@@ -98,13 +99,16 @@ switch ($Etapa) {
     Conferir 'cópia diária do cadastro' (Test-Path "$dados\copias\painel-*.db")
     $c = "$env:APPDATA\MixRemoteTecnico\config"
     New-Item -ItemType Directory $c -Force | Out-Null
-    $e2 = Invoke-RestMethod 'http://localhost:21114/tec/entrar' -Method Post -Body (@{ usuario = 'lucas'; senha = $e.painel } | ConvertTo-Json)
+    # O pedido vai cifrado com a chave do servidor, como o programa faz.
+    $e2 = (@{ acao = 'entrar'; corpo = @{ usuario = 'lucas'; senha = $e.painel } } | ConvertTo-Json -Compress -Depth 4 | node servidor\painel\testes\cofre.mjs $e.chave | ConvertFrom-Json).v
+    Conferir 'técnico entra com o pedido cifrado' $e2.token
     Write-Host "::add-mask::$($e2.token)"
     [IO.File]::WriteAllText("$c\MixRemoteTecnico_local.toml", "[options]`nmix-token = '$($e2.token)'`nuser_info = '{`"name`":`"lucas`",`"display_name`":`"Lucas Teste`"}'`n")
     # Sem nenhuma configuração: o servidor vem do nome do arquivo.
     $inst = (Get-Item 'servidor\prontos para instalar\MixRemoteTecnico--*.exe').FullName
     Start-Process $inst; Start-Sleep 30
     Foto 'tecnico'
+    Conferir 'Técnico recebeu a lista do painel' ((Get-Content "$c\MixRemoteTecnico_local.toml" -Raw) -match 'mix-lista.*Padaria Exemplo')
     Start-Process $inst -ArgumentList '--connect', $e.id, '--password', $e.senha
     Start-Sleep 25
     Foto 'conectado'
