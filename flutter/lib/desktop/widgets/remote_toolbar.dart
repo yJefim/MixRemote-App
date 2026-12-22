@@ -25,10 +25,6 @@ import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
-import 'package:flutter_hbb/common/formatter/id_formatter.dart';
-import 'package:flutter_hbb/mixremote/variante.dart';
-
-part 'mix_barra_sessao.dart';
 
 enum _ToolbarEdge { top, right, bottom, left }
 
@@ -698,10 +694,6 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       if (hide.value) {
         return const SizedBox.shrink();
       }
-      // MixRemote: fora da tela cheia, quem aparece é `mixComBarra`.
-      if (mixTecnico && stateGlobal.fullscreen.isFalse) {
-        return const SizedBox.shrink();
-      }
       final edge = _edge.value;
       final isHorizontal = _isHorizontalEdge(edge);
 
@@ -863,7 +855,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     if (!isWeb) {
       toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
     }
-    if (!isWeb && !isCustomClient) toolbarItems.add(_RecordMenu());
+    if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
     final toolbarBorderRadius = BorderRadius.all(Radius.circular(4.0));
     // innerAxis: how the toolbar icons themselves flow.

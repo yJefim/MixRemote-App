@@ -1,7 +1,6 @@
 # Gera o MixRemote Técnico e o MixRemote Cliente para Windows x64.
 # Passos extraídos de workflows-rustdesk/flutter-build.yml e bridge.yml (RustDesk 1.5.5).
-# A cada envio, gera uma PROVA com endereços fictícios quando faltam as variáveis do repositório.
-# Uma tag v* exige as variáveis reais.
+# Sem a variável MIXREMOTE_HBBS, o endereço do servidor é escolhido nas configurações do programa.
 name: MixRemote
 
 on:
@@ -15,8 +14,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: mixremote-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: mixremote-${{ github.ref }}
+  # Um envio novo substitui o anterior; a geração de uma versão (tag) nunca é interrompida.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   RUST_VERSION: "1.75"
@@ -48,57 +48,10 @@ jobs:
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then intervalo="$BASE..HEAD"; else intervalo="HEAD"; fi
           "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts="$intervalo" .
 
-  testes:
-    name: Testes do módulo (${{ matrix.variante }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        variante: [tecnico, cliente]
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-      - name: Testar com endereços fictícios
-        env:
-          VARIANTE: ${{ matrix.variante }}
-        run: |
-          set -a; . mixremote/exemplo.env; set +a
-          export MIXREMOTE_VARIANTE="$VARIANTE"
-          cargo test --locked -p mixremote
-
-  conferir:
-    name: Conferir a configuração
-    if: github.event_name != 'pull_request'
-    needs: [segredos, testes]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      prova: ${{ steps.variaveis.outputs.prova }}
-    env:
-      PORTAL: ${{ vars.MIXREMOTE_PORTAL }}
-      HBBS: ${{ vars.MIXREMOTE_HBBS }}
-      CHAVE: ${{ vars.MIXREMOTE_CHAVE_HBBS }}
-    steps:
-      - name: Variáveis do repositório
-        id: variaveis
-        run: |
-          falta=0
-          for v in PORTAL HBBS CHAVE; do
-            if [ -z "${!v}" ]; then echo "::warning::Falta a variável MIXREMOTE_${v/CHAVE/CHAVE_HBBS} (Settings > Secrets and variables > Actions > Variables)"; falta=1; fi
-          done
-          if [ "$falta" = 1 ]; then
-            echo "prova=-PROVA" >> "$GITHUB_OUTPUT"
-            if [[ "$GITHUB_REF" == refs/tags/* ]]; then exit 1; fi
-          fi
-
   ponte:
     name: Ponte Flutter e Rust
-    needs: conferir
+    if: github.event_name != 'pull_request'
+    needs: segredos
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -217,7 +170,7 @@ jobs:
         working-directory: flutter
         run: |
           dart analyze --format=machine lib > "$RUNNER_TEMP/analise.txt" || true
-          grep -E '^(WARNING|INFO)\|.*(mixremote|mix_barra)' "$RUNNER_TEMP/analise.txt" || true
+          grep -E '^(WARNING|INFO)\|.*marca' "$RUNNER_TEMP/analise.txt" || true
           tail -n 1 "$RUNNER_TEMP/analise.txt"
           if [ ! -s "$RUNNER_TEMP/analise.txt" ]; then echo "::error::A análise não rodou"; exit 1; fi
           if grep -E '^ERROR\|' "$RUNNER_TEMP/analise.txt"; then exit 1; fi
@@ -225,7 +178,7 @@ jobs:
 
   windows:
     name: Windows x64 (${{ matrix.variante }})
-    needs: [conferir, ponte, dart]
+    needs: [ponte, dart]
     runs-on: windows-2022
     timeout-minutes: 240
     strategy:
@@ -235,9 +188,8 @@ jobs:
     env:
       # Não são segredos: os endereços e a chave pública acompanham o programa.
       MIXREMOTE_VARIANTE: ${{ matrix.variante }}
-      MIXREMOTE_PORTAL: ${{ needs.conferir.outputs.prova && 'https://portal.exemplo.invalid' || vars.MIXREMOTE_PORTAL }}
-      MIXREMOTE_HBBS: ${{ needs.conferir.outputs.prova && 'hbbs.exemplo.invalid' || vars.MIXREMOTE_HBBS }}
-      MIXREMOTE_CHAVE_HBBS: ${{ needs.conferir.outputs.prova && 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' || vars.MIXREMOTE_CHAVE_HBBS }}
+      MIXREMOTE_HBBS: ${{ vars.MIXREMOTE_HBBS }}
+      MIXREMOTE_CHAVE_HBBS: ${{ vars.MIXREMOTE_CHAVE_HBBS }}
       MIXREMOTE_CODIGO_FONTE: ${{ github.server_url }}/${{ github.repository }}/tree/${{ github.sha }}
       ASSINAR: ${{ secrets.MIXREMOTE_PFX_BASE64 != '' && secrets.MIXREMOTE_PFX_SENHA != '' }}
     steps:
@@ -312,6 +264,15 @@ jobs:
         with:
           name: x86_64-pc-windows-msvc
 
+      # Só nos testes: a versão entregue (tag) é compilada do zero, sem reaproveitar cache.
+      - name: Dependências Rust já compiladas
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          shared-key: prova-windows
+          cache-on-failure: true
+          save-if: ${{ matrix.variante == 'cliente' }}
+
       - name: Dependências do vcpkg
         shell: bash
         env:
@@ -329,17 +290,22 @@ jobs:
         with:
           name: x86_64-pc-windows-msvc
 
-      - name: Gerar o programa
+      - name: Compilar o Rust
         shell: bash
         run: |
           recursos=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features | tr -d '\r')
           cargo build --locked --features "$recursos" --lib --release
+
+      - name: Compilar o Flutter e juntar os arquivos
+        shell: bash
+        run: |
           (cd flutter && flutter build windows --release --dart-define=MIXREMOTE_VARIANTE="$MIXREMOTE_VARIANTE")
           mv flutter/build/windows/x64/runner/Release programa
           cp target/release/deps/dylib_virtual_display.dll programa/
           # O instalador copia a pasta inteira: o executável já precisa ter o nome final.
           mv programa/rustdesk.exe "programa/$NOME.exe"
           cp LICENCE programa/LICENCA-AGPL-3.0.txt
+          echo "Código-fonte desta versão: $MIXREMOTE_CODIGO_FONTE" > programa/CODIGO-FONTE.txt
 
       - name: Preparar a assinatura
         if: env.ASSINAR == 'true'
@@ -390,7 +356,7 @@ jobs:
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ env.NOME }}-windows-x64${{ needs.conferir.outputs.prova }}
+          name: ${{ env.NOME }}-windows-x64
           retention-days: 14
           path: saida
           if-no-files-found: error

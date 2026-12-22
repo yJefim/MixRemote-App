@@ -21,6 +21,7 @@ mod rendezvous_mediator;
 pub use self::rendezvous_mediator::*;
 /// cbindgen:ignore
 pub mod common;
+mod marca;
 #[cfg(not(any(target_os = "ios")))]
 pub mod ipc;
 #[cfg(not(any(
@@ -50,7 +51,6 @@ mod clipboard;
 pub mod core_main;
 mod custom_server;
 mod lang;
-pub mod mixremote;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod port_forward;
 mod port_forward_mux;

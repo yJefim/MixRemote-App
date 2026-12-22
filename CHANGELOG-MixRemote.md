@@ -2,6 +2,20 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.2.0 (22/12/2026)
+
+- Recomeço mais simples: RustDesk 1.5.5 original com a marca da Mix Solução, em dois programas (Cliente só recebe, Técnico só conecta).
+- Sai a ligação com o portal próprio. A versão anterior está no ramo `portal-proprio`.
+- Conexão por IP na mesma rede liberada no Cliente enquanto não houver servidor próprio.
+- Sem gravação da tela do cliente; aviso de conexão sempre visível.
+- Ainda não testada em Windows.
+
+## beta 0.1.2 (22/12/2026)
+
+- Corrige o erro de Dart na tela de revogação do acesso.
+- O aviso de conexão continua à frente das outras janelas sem tirar o foco de quem está digitando.
+- Geração da prova reaproveita as dependências já compiladas.
+
 ## beta 0.1.1 (22/12/2026)
 
 - Geração: a ponte entre Flutter e Rust fica guardada, instala só o necessário e troca de espelho quando o servidor de pacotes está lento.

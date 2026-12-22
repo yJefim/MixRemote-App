@@ -27,7 +27,6 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
-import 'package:flutter_hbb/mixremote/telas.dart';
 
 const double _kTabWidth = 200;
 const double _kTabHeight = 42;
@@ -421,7 +420,7 @@ class _GeneralState extends State<_General> {
         _Card(title: 'Language', children: [language()]),
         if (!isWeb) hwcodec(),
         if (!isWeb) audio(context),
-        if (!isWeb && !isCustomClient) record(context),
+        if (!isWeb) record(context),
         if (!isWeb) WaylandCard(),
         other(),
         if (!bind.isIncomingOnly()) keyboardShortcuts(),
@@ -2619,11 +2618,6 @@ class _About extends StatefulWidget {
 class _AboutState extends State<_About> {
   @override
   Widget build(BuildContext context) {
-    if (isCustomClient) {
-      return Material(
-          color: Colors.white,
-          child: const MixSobre().paddingAll(24));
-    }
     return futureBuilder(future: () async {
       final license = await bind.mainGetLicense();
       final version = await bind.mainGetVersion();

@@ -1,64 +1,53 @@
 # MixRemote
 
-Acesso remoto da equipe de suporte da Mix Solução aos computadores dos clientes, com autorização dada na instalação e aviso visível durante cada acesso.
-
-Este repositório é uma versão modificada do [RustDesk](https://github.com/rustdesk/rustdesk) 1.5.5 (commit `36e587b`), modificada a partir de dezembro de 2026. Não é um produto oficial do RustDesk. O texto original está em [README-RustDesk.md](README-RustDesk.md).
+Acesso remoto da equipe de suporte da Mix Solução. É uma versão modificada do [RustDesk](https://github.com/rustdesk/rustdesk) 1.5.5 (commit `36e587b`), modificada a partir de dezembro de 2026. Não é um produto oficial do RustDesk. O texto original está em [README-RustDesk.md](README-RustDesk.md).
 
 | Programa | Quem usa | O que faz |
 |---|---|---|
-| MixRemote Cliente | Computadores dos clientes | Só recebe conexões, e só as liberadas pelo portal |
-| MixRemote Técnico | Equipe da Mix Solução | Só inicia conexões, pelo link que o portal abre |
+| MixRemote Cliente | Computadores dos clientes | Só recebe conexões |
+| MixRemote Técnico | Equipe da Mix Solução | Só inicia conexões |
 
-O portal é um projeto separado e não faz parte deste código.
+## Situação
 
-## Como um acesso acontece
+Versão de teste. O motor, as telas e as funções são as do RustDesk. O que muda:
 
-1. No portal, o técnico clica em **Conectar**. O portal confere a permissão e avisa o programa do cliente.
-2. O programa do cliente sorteia uma senha de uso único, válida por 60 segundos, e a envia ao portal pela ligação criptografada.
-3. O portal abre `mixremote://conectar?bilhete=...`. O programa do técnico troca o bilhete pela senha e conecta.
-4. Iniciada a conexão, a senha deixa de valer. Não existe senha fixa.
+- Nome, logotipo, ícones, cores, pasta e serviço próprios, para conviver com um RustDesk já instalado.
+- Dois programas separados: um só recebe, o outro só conecta.
+- A senha basta para conectar: o aceite é dado na instalação.
+- A tela do cliente não pode ser gravada pelo programa, e o aviso de conexão não pode ser escondido.
 
-Durante o acesso, uma janela mostra o nome do técnico e o botão **Encerrar acesso**. Ela não pode ser escondida nem minimizada. Em **Revogar acesso**, a pessoa retira a autorização na hora.
+Todo o comportamento próprio está em [`src/marca.rs`](src/marca.rs). As outras diferenças no código original são uma chamada em `src/common.rs`, uma linha em `src/lib.rs` e as cores em `flutter/lib/common.dart`. Mantenha assim: quanto menor a diferença, mais fácil trazer as correções do RustDesk.
 
-## O que mudou em relação ao RustDesk
+A versão anterior, ligada ao portal próprio, está guardada no ramo `portal-proprio`.
 
-- Nome, ícones, cores, pasta, serviço e tipo de link próprios, para conviver com um RustDesk já instalado.
-- Tela inicial, termo de aceite, ativação por código e barra da sessão.
-- Sem gravação de tela, tela de privacidade, bloqueio do teclado do cliente, câmera, terminal, túnel, som, impressora remota e inversão de lados.
-- Sem servidores públicos, atualização automática e envio de dados ao RustDesk. O `custom.txt` e o servidor no nome do arquivo são ignorados.
+## Servidor
 
-O código novo fica em `libs/mixremote` (ligação com o portal, com testes), `src/mixremote.rs` (ponte com o RustDesk), `flutter/lib/mixremote`, `flutter/lib/desktop/widgets/mix_barra_sessao.dart` e `mixremote/` (marca e geração). No código original, as mudanças são pequenas: procure por `mixremote`, `isCustomClient` e `is_custom_client`. O submódulo `libs/hbb_common` não foi alterado.
+O RustDesk precisa de um servidor que apresente um computador ao outro. Sem servidor próprio, há duas formas de testar:
 
-Para trazer correções do RustDesk, junte a versão nova dele a este ramo e rode os testes. Os workflows originais estão em `.github/workflows-rustdesk`, desativados.
+- **Mesma rede:** no Técnico, digite o endereço IP do computador do cliente no lugar do ID.
+- **Internet:** use o servidor público do RustDesk, que é só para demonstração e exige login gratuito no Técnico, em **Configurações > Conta**.
+
+Para usar um servidor próprio, preencha **Configurações > Rede > Servidor ID/Relay** nos dois programas, ou grave o endereço na geração, com as variáveis abaixo.
 
 ## Como gerar
 
-Em **Actions > MixRemote > Run workflow**, ou criando uma tag `v*`. O resultado são dois arquivos: `MixRemoteTecnico-1.5.5-x64.exe` e `MixRemoteCliente-1.5.5-x64.exe`.
+Cada envio ao ramo `main` gera os dois programas em **Actions > MixRemote**. Uma tag `v*` gera do zero, sem cache.
 
-Configure antes, em **Settings > Secrets and variables > Actions**:
+Opcionais, em **Settings > Secrets and variables > Actions**:
 
 | Nome | Tipo | Conteúdo |
 |---|---|---|
-| `MIXREMOTE_PORTAL` | Variável | Endereço do portal, com `https://` e sem caminho |
-| `MIXREMOTE_HBBS` | Variável | Endereço do servidor `hbbs` |
-| `MIXREMOTE_CHAVE_HBBS` | Variável | Chave **pública** do `hbbs`: conteúdo de `id_ed25519.pub` |
-| `MIXREMOTE_PFX_BASE64` | Segredo, opcional | Certificado de assinatura `.pfx` em base64 |
-| `MIXREMOTE_PFX_SENHA` | Segredo, opcional | Senha do certificado |
+| `MIXREMOTE_HBBS` | Variável | Endereço do servidor próprio |
+| `MIXREMOTE_CHAVE_HBBS` | Variável | Chave **pública** do servidor: conteúdo de `id_ed25519.pub` |
+| `MIXREMOTE_PFX_BASE64` | Segredo | Certificado de assinatura `.pfx` em base64 |
+| `MIXREMOTE_PFX_SENHA` | Segredo | Senha do certificado |
 
-Sem as três variáveis, a geração falha. Elas acompanham o programa e podem ser lidas por quem o tiver, sem dar acesso a nenhum computador. A chave privada do `hbbs` (`id_ed25519`) nunca sai do servidor.
-
-Testes do módulo, em qualquer sistema com Rust 1.75 ou mais novo:
-
-```sh
-git submodule update --init
-set -a; . mixremote/exemplo.env; set +a
-cargo test --locked -p mixremote
-```
+O endereço e a chave pública acompanham o programa e podem ser lidos por quem o tiver. A chave privada (`id_ed25519`) nunca sai do servidor.
 
 ## Segurança
 
-Não envie para cá senhas, chaves privadas, certificados nem dados de clientes. O workflow procura segredos a cada envio; antes de enviar, rode também `gitleaks dir --redact .`.
+Não envie para cá senhas, chaves privadas, certificados nem dados de clientes. O workflow procura segredos a cada envio.
 
 ## Licença
 
-[GNU AGPL-3.0](LICENCE), a mesma do RustDesk. Copyright © Purslane Tech Pte. Ltd. e colaboradores do RustDesk; modificações da Mix Solução. Quem receber um dos programas tem direito a este código, e a tela **Sobre e licença** traz o link da versão exata.
+[GNU AGPL-3.0](LICENCE), a mesma do RustDesk. Copyright © Purslane Tech Pte. Ltd. e colaboradores do RustDesk; modificações da Mix Solução. Quem receber um dos programas tem direito a este código.

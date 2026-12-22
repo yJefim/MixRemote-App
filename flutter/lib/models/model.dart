@@ -916,14 +916,6 @@ class FfiModel with ChangeNotifier {
       parent.target?.inputModel.setRelativeMouseMode(false);
     }
 
-    if (isCustomClient &&
-        (type == 're-input-password' || type == 'input-password')) {
-      // MixRemote: não há senha para digitar; o acesso começa sempre no portal.
-      msgBox(sessionId, 'error', 'Acesso vencido',
-          'Clique em Conectar de novo no portal.', '', dialogManager);
-      return;
-    }
-
     if (type == 're-input-password') {
       wrongPasswordDialog(sessionId, dialogManager, type, title, text);
     } else if (type == 'input-2fa') {

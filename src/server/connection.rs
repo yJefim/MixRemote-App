@@ -812,7 +812,6 @@ impl Connection<'_> {
                 }
                 Some(data) = rx_from_cm.recv() => {
                     match data {
-                        // MixRemote: `autorizar` recusa o que não veio de um pedido do portal.
                         ipc::Data::Authorize => {
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
                             conn.trusted_device = None;
@@ -828,7 +827,6 @@ impl Connection<'_> {
                             conn.chat_unanswered = false; // seen
                             conn.file_transferred = false; //seen
                             manual_disconnect = true;
-                            crate::mixremote::encerrado_pela_pessoa(conn.inner.id());
                             conn.send_close_reason_no_retry("").await;
                             conn.on_close("connection manager", true).await;
                             break;
@@ -865,9 +863,6 @@ impl Connection<'_> {
                         }
                         ipc::Data::SwitchPermission{name, enabled} => {
                             log::info!("Change permission {} -> {}", name, enabled);
-                            if crate::mixremote::troca_proibida(&name, enabled) {
-                                continue;
-                            }
                             // Android broadcasts these to every connection; only remote sessions use them.
                             if (&name == "keyboard" || &name == "clipboard") && !conn.is_remote() {
                                 continue;
@@ -2037,17 +2032,12 @@ impl Connection<'_> {
             return false;
         }
         self.lr.trusted_device_v2_token.clear();
-        if !crate::mixremote::autorizar(&format!("{:?}", self.session_key()), self.inner.id()) {
-            self.send_login_error_before_close(crate::mixremote::ACESSO_NAO_LIBERADO)
-                .await;
-            return false;
-        }
         self.authorized = true;
         self.unauthorized_id = None;
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
         // session remembers, so they are not affected.
-        // MixRemote: `autorizar`, acima, já apagou a senha.
+        password::update_temporary_password();
         // Releases the budget `check_id_whitelist` charges against this address: only a peer
         // that got this far proved more than a self-reported id.
         self.clear_id_whitelist_failures();
@@ -2541,8 +2531,6 @@ impl Connection<'_> {
     }
 
     fn try_start_cm(&mut self, peer_id: String, name: String, authorized: bool) {
-        // MixRemote: o aviso mostra o nome que o portal confirmou.
-        let name = crate::mixremote::nome_do_tecnico(self.inner.id()).unwrap_or(name);
         self.send_to_cm(ipc::Data::Login {
             id: self.inner.id(),
             is_file_transfer: self.file_transfer.is_some(),
@@ -2551,7 +2539,7 @@ impl Connection<'_> {
             port_forward: self.port_forward_address.clone(),
             peer_id,
             name,
-            avatar: String::new(),
+            avatar: self.lr.avatar.clone(),
             authorized,
             keyboard: self.keyboard,
             clipboard: self.clipboard,
@@ -2795,7 +2783,7 @@ impl Connection<'_> {
             return;
         }
 
-        crate::mixremote::update_temporary_password();
+        password::update_temporary_password();
         let new_password = password::temporary_password();
         log::warn!(
             "Temporary password rotated after too many consecutive wrong attempts: failures={}, ip={}",
@@ -2882,9 +2870,6 @@ impl Connection<'_> {
 
     #[inline]
     pub fn is_permission_enabled_locally(enable_prefix_option: &str) -> bool {
-        if crate::mixremote::permissao_proibida(enable_prefix_option) {
-            return false;
-        }
         #[cfg(feature = "flutter")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
@@ -2906,9 +2891,6 @@ impl Connection<'_> {
         control_permissions: &Option<ControlPermissions>,
     ) -> bool {
         use hbb_common::rendezvous_proto::control_permissions::Permission;
-        if crate::mixremote::permissao_proibida(enable_prefix_option) {
-            return false;
-        }
         if let Some(control_permissions) = control_permissions {
             let permission = match enable_prefix_option {
                 keys::OPTION_ENABLE_KEYBOARD => Some(Permission::keyboard),
@@ -3064,9 +3046,7 @@ impl Connection<'_> {
                     // https://github.com/rustdesk/rustdesk-server-pro/discussions/382#discussioncomment-10525725, cm may start failed
                     #[cfg(windows)]
                     if !crate::platform::is_prelogin()
-                        // MixRemote: sem o aviso na tela, não há acesso.
-                        && (crate::is_custom_client()
-                            || !err.to_string().contains(crate::platform::EXPLORER_EXE))
+                        && !err.to_string().contains(crate::platform::EXPLORER_EXE)
                         && !crate::hbbs_http::sync::is_pro()
                     {
                         allow_err!(tx_from_cm_clone.send(Data::CmErr(err.to_string())));
@@ -3115,11 +3095,6 @@ impl Connection<'_> {
                 return true;
             }
             self.reset_session_scope_for_login();
-            if !crate::mixremote::aceita_conexao() {
-                self.send_login_error_before_close(crate::mixremote::ACESSO_NAO_LIBERADO)
-                    .await;
-                return false;
-            }
             if !self.check_id_whitelist().await {
                 return false;
             }
@@ -4205,11 +4180,6 @@ impl Connection<'_> {
                                 .as_ref()
                                 .map(|a| allow_err!(a.send(MediaData::AudioFormat(format))));
                         }
-                    }
-                    #[cfg(feature = "flutter")]
-                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                    Some(misc::Union::SwitchSidesRequest(_)) if crate::is_custom_client() => {
-                        // MixRemote: não há inversão de lados.
                     }
                     #[cfg(feature = "flutter")]
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7357,7 +7327,6 @@ mod raii {
                 });
                 if is_remote || !another_remote {
                     lock.remove(&key);
-                    crate::mixremote::sessao_finalizada(&format!("{key:?}"));
                     log::info!("remove session");
                 } else {
                     // Keep the session if there is another remote connection with same peer_id and session_id.
@@ -7427,7 +7396,6 @@ mod raii {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clear_relative_mouse_active(self.0);
             AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != self.0);
-            crate::mixremote::conexao_fechada(self.0);
             let remote_count = AUTHED_CONNS
                 .lock()
                 .unwrap()

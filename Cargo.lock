@@ -4756,26 +4756,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mixremote"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "futures-util",
- "log",
- "reqwest",
- "ring",
- "rustls",
- "rustls-native-certs",
- "serde_json 1.0.118",
- "tokio",
- "tokio-tungstenite",
- "url",
- "webpki-roots 1.0.12",
- "zeroize",
-]
-
-[[package]]
 name = "mozjpeg"
 version = "0.10.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7135,7 +7115,6 @@ dependencies = [
  "libxdo-sys",
  "mac_address",
  "magnum-opus",
- "mixremote",
  "nix 0.29.0",
  "num_cpus",
  "objc",

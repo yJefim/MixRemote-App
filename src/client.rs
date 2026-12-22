@@ -2766,8 +2766,6 @@ impl VideoHandler {
     /// Start or stop screen record.
     pub fn record_screen(&mut self, start: bool, id: String, display_idx: usize, camera: bool) {
         self.record = false;
-        // MixRemote: sem gravação de tela.
-        let start = start && !crate::is_custom_client();
         if start {
             self.recorder = Recorder::new(RecorderContext {
                 server: false,
@@ -4602,10 +4600,6 @@ pub fn handle_login_error(
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn is_switch_sides_back(conn_type: ConnType, interface: &impl Interface) -> bool {
-    // MixRemote: o cliente nunca faz conexões de saída.
-    if crate::is_custom_client() {
-        return false;
-    }
     if conn_type != ConnType::DEFAULT_CONN {
         return false;
     }
