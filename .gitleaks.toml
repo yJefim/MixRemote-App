@@ -1,0 +1,9 @@
+# Verificação de segredos do MixRemote-App. Regras padrão do gitleaks, mais as da empresa.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "mix-senha-em-texto"
+description = "Senha ou chave escrita no código"
+regex = '''(?i)\b(?:senha|segredo|chave_privada|private_key)\w*["']?\s*[:=]\s*["']([^"'\s${}<>]{8,})["']'''
+secretGroup = 1
