@@ -1,0 +1,10 @@
+# Histórico de versões do MixRemote
+
+Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
+
+## beta 0.1.0 (22/12/2026)
+
+- Primeira versão do MixRemote Técnico e do MixRemote Cliente, com base no RustDesk 1.5.5.
+- Aceite único na instalação, senha de uso único liberada pelo portal e aviso visível durante o acesso.
+- Sem gravação de tela, atualização automática e servidores públicos do RustDesk.
+- Ainda não testada em Windows.
