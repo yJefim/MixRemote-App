@@ -2,6 +2,10 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.2.1 (22/12/2026)
+
+- Inclui os PNGs da marca, que faltaram no envio anterior.
+
 ## beta 0.2.0 (22/12/2026)
 
 - Recomeço mais simples: RustDesk 1.5.5 original com a marca da Mix Solução, em dois programas (Cliente só recebe, Técnico só conecta).
