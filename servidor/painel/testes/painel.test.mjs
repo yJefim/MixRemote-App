@@ -2,10 +2,11 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { connect } from "node:net";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PORTA = 21914, pasta = mkdtempSync(join(tmpdir(), "painel-"));
@@ -231,4 +232,44 @@ test("o desempenho chega limpo ao painel", async () => {
   assert.equal(p.memoria.pentes.length, 16); assert.deepEqual(p.discos[0].volumes, [{ letra: "C", total: 10, livre: 4 }]); assert.equal(p.extra, undefined);
   await api("heartbeat", { ...pc, desempenho: "x" });
   assert.ok(await dele(), "um aviso sem desempenho não apaga o último");
+});
+
+test("a senha antiga não abre nada depois da troca, nem com uma entrada em andamento", async () => {
+  const dela = { nome: "Caio", usuario: "caio", perfil: await perfil("Técnico") };
+  await adm("usuario", { ...dela, senha: SENHA });
+  const id = (await adm("tudo")).j.usuarios.find((u) => u.usuario === "caio").id, abertos = [];
+  let fim = false;
+  const insistir = async () => { while (!fim) { const r = await pedir("POST", "/tec/entrar", { usuario: "caio", senha: SENHA }); if (r.s !== 200) break; abertos.push(r.j.token); } };
+  const lacos = [insistir(), insistir(), insistir()];
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal((await adm("usuario", { ...dela, id, senha: randomUUID() })).s, 200);
+  setTimeout(() => (fim = true), 2000);
+  await Promise.all(lacos);
+  assert.ok(abertos.length);
+  for (const t of abertos) assert.equal((await tec(t)).s, 401);
+});
+
+test("avisos de computadores sem empresa não escondem os atendimentos", async () => {
+  const certo = { id: "300000002", uuid: "dXVpZC0z", conn_id: 1, peer: ["1", "ATENDIMENTO"], type: 0 };
+  assert.equal((await api("audit/conn", certo)).t, "");
+  await new Promise((r) => setTimeout(r, 1100)); // o histórico ordena por segundo
+  for (let i = 0; i < 30; i++) {
+    const pc = { id: `40000000${i}`, uuid: "eA==" };
+    await api("sysinfo", { ...pc, hostname: "FALSO" });
+    for (let n = 0; n < 20; n++) await api("audit/conn", { ...pc, conn_id: n, peer: ["1", "FALSO"], type: 0 });
+  }
+  const h = (await adm("historico")).j;
+  assert.equal(h.filter((x) => x.tecnico === "FALSO").length, 100);
+  assert.ok(h.some((x) => x.tecnico === "ATENDIMENTO"));
+});
+
+const daRede = Object.values(networkInterfaces()).flat().find((x) => x.family === "IPv4" && !x.internal)?.address;
+test("um aparelho da rede não prende mais de 64 conexões", { skip: !daRede && "sem placa de rede" }, async () => {
+  const presas = Array.from({ length: 80 }, () => connect(PORTA, daRede).on("error", () => {}));
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(presas.filter((s) => !s.closed && !s.readableEnded).length, 64);
+  assert.equal((await adm("tudo")).s, 200, "o administrador continua entrando");
+  presas.forEach((s) => s.destroy());
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await new Promise((ok, falha) => http.get({ host: daRede, port: PORTA, path: "/arquivos/logo.png" }, (x) => { x.resume(); ok(x.statusCode); }).on("error", falha)), 200, "ao soltar, volta a atender");
 });

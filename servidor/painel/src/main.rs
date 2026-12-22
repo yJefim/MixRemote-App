@@ -3,6 +3,7 @@
 //! `/tec/*`  lista de empresas e computadores para o MixRemote Técnico;
 //! `/adm/*`  cadastro, só pelo navegador do próprio computador do servidor.
 mod banco;
+mod porta;
 mod seguranca;
 
 use axum::{
@@ -11,6 +12,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
+    serve::ListenerExt,
     Router,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -211,12 +213,13 @@ fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<(String, Quem)
     // Sem usuário, gasta o mesmo tempo: a demora não revela quais nomes existem.
     let vazia = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let certa = senha.len() <= 200 && seguranca::confere(senha, achado.as_ref().map_or(vazia, |x| &x.2));
-    let Some((id, nome, _)) = achado.filter(|_| certa) else {
-        return Err(Erro(StatusCode::UNAUTHORIZED, "Usuário ou senha incorretos.".into()));
-    };
+    let recusa = || Erro(StatusCode::UNAUTHORIZED, "Usuário ou senha incorretos.".into());
+    let (id, nome, guardada) = achado.filter(|_| certa).ok_or_else(recusa)?;
     p.tentativas.acertou(&chaves);
     let token = seguranca::novo_token();
     let c = p.banco.lock().unwrap();
+    // A senha pode ter sido trocada durante a conferência: a antiga não abre mais nada.
+    c.query_row("SELECT 1 FROM usuarios WHERE id=?1 AND senha=?2 AND ativo=1", params![id, guardada], |_| Ok(())).optional()?.ok_or_else(recusa)?;
     let prazo = if adm { HORAS_ADM * 3600 } else { DIAS_TECNICO * 86400 };
     let programa = texto(v, "programa", 24);
     c.execute("DELETE FROM entradas WHERE expira<?1 OR (adm=0 AND programa=?2 AND programa<>'')", params![t, programa])?;
@@ -382,9 +385,12 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
                 "empresas": empresas(&c, &TUDO)?, "computadores": computadores(&c, &TUDO, true)?, "usuarios": usuarios, "perfis": perfis }));
         }
         "historico" => {
+            // Os sem empresa mandam avisos sem ninguém ter conferido: no máximo 100, para não esconder os atendimentos.
             let mut b = c.prepare_cached(
                 "SELECT x.computador, coalesce(nullif(c.apelido,''), nullif(c.nome,''), c.id), e.nome, x.tecnico, x.tipo, x.inicio, x.fim
-                 FROM conexoes x JOIN computadores c ON c.id=x.computador LEFT JOIN empresas e ON e.id=c.empresa ORDER BY x.inicio DESC LIMIT 500")?;
+                 FROM conexoes x JOIN computadores c ON c.id=x.computador LEFT JOIN empresas e ON e.id=c.empresa
+                 WHERE c.empresa IS NOT NULL OR x.id IN (SELECT y.id FROM conexoes y JOIN computadores z ON z.id=y.computador WHERE z.empresa IS NULL ORDER BY y.inicio DESC LIMIT 100)
+                 ORDER BY x.inicio DESC LIMIT 500")?;
             let l: Vec<Value> = b.query_map([], |l| Ok(json!({ "computador": l.get::<_, String>(0)?, "nome": l.get::<_, String>(1)?,
                 "empresa": l.get::<_, Option<String>>(2)?, "tecnico": l.get::<_, String>(3)?, "tipo": l.get::<_, i64>(4)?,
                 "inicio": l.get::<_, i64>(5)?, "fim": l.get::<_, Option<i64>>(6)? })))?.collect::<Result<_, _>>()?;
@@ -568,7 +574,8 @@ async fn main() {
     // No Windows, "localhost" tenta primeiro o endereço IPv6.
     if let Ok(v6) = tokio::net::TcpListener::bind(("::1", porta)).await {
         let r = r.clone();
-        tokio::spawn(async move { axum::serve(v6, r).await });
+        tokio::spawn(async move { axum::serve(porta::Porta::nova(v6).tap_io(|_| {}), r).await });
     }
-    axum::serve(ouvir, r).await.unwrap_or_else(|e| panic!("o painel parou: {e}"));
+    // `tap_io` não faz nada: é o que entrega aos pedidos o endereço de quem ligou.
+    axum::serve(porta::Porta::nova(ouvir).tap_io(|_| {}), r).await.unwrap_or_else(|e| panic!("o painel parou: {e}"));
 }
