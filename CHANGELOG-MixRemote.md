@@ -2,6 +2,10 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.3.1 (22/12/2026)
+
+- O teste em Windows não é mais interrompido pela geração dos programas.
+
 ## beta 0.3.0 (22/12/2026)
 
 - Instalador do servidor próprio para Windows, em `servidor/`: baixa o servidor oficial do RustDesk, confere o arquivo, abre só as portas necessárias e liga junto com o Windows.
