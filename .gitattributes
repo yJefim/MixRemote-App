@@ -1,1 +1,4 @@
 * text=auto
+# O cmd do Windows precisa de CRLF.
+servidor/*.bat eol=crlf
+servidor/*.ps1 eol=crlf
