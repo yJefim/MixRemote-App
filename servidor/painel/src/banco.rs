@@ -44,12 +44,27 @@ pub fn copiar(c: &Connection, banco: &str) -> Result<(), String> {
     let parcial = pasta.join("em-andamento.tmp");
     if parcial.exists() { std::fs::remove_file(&parcial).map_err(|e| falha(&e))?; }
     c.execute("VACUUM INTO ?1", [parcial.to_string_lossy()]).map_err(|e| falha(&e))?;
+    sem_entradas(&parcial).map_err(|e| falha(&e))?;
     std::fs::rename(&parcial, &destino).map_err(|e| falha(&e))?;
     let mut copias: Vec<_> = std::fs::read_dir(&pasta).map_err(|e| falha(&e))?.flatten().map(|x| x.path())
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("painel-"))).collect();
-    copias.sort();
+        .filter(|p| p.file_name().is_some_and(|n| copia_do_dia(&n.to_string_lossy()))).collect();
+    // Data maior que a de hoje: o relógio estava errado. Sai primeiro, senão a cópia de hoje seria a apagada.
+    copias.sort_by_key(|p| (*p <= destino, p.clone()));
     for antiga in copias.iter().rev().skip(14) { std::fs::remove_file(antiga).map_err(|e| falha(&e))?; }
     Ok(())
+}
+
+/// Quem estava dentro no dia da cópia não volta a estar quando ela for usada.
+fn sem_entradas(copia: &std::path::Path) -> Result<()> {
+    let c = Connection::open(copia)?;
+    c.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA secure_delete=ON; DELETE FROM entradas;")?;
+    c.close().map_err(|(_, e)| e)
+}
+
+/// `painel-AAAA-MM-DD.db`. Outro arquivo na pasta não é nosso e não é apagado.
+fn copia_do_dia(nome: &str) -> bool {
+    nome.strip_prefix("painel-").and_then(|n| n.strip_suffix(".db"))
+        .is_some_and(|dia| dia.len() == 10 && dia.chars().all(|c| c.is_ascii_digit() || c == '-'))
 }
 
 /// Fecha no histórico as conexões que o computador não informa mais.

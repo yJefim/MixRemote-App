@@ -54,6 +54,7 @@ function duracao(s) {
 
 // ------------------------------------------------------------ entrada
 function entrada(primeira, erro = "") {
+  $("#janela").close();
   document.title = "MixRemote · Entrar";
   $("#raiz").innerHTML = `
   <main class="min-h-screen grid place-items-center p-lg">
@@ -115,17 +116,33 @@ function moldura() {
 
 function desenhar() {
   document.title = "MixRemote · Administração";
-  $("#menu").innerHTML = `<span class="px-md py-xs rotulo hidden lg:block">Controle central</span>` + MENU.map(([k, nome, icone]) => `
-    <a href="#${k}" ${k === pagina ? 'aria-current="page"' : ""} class="flex items-center gap-md px-md py-sm rounded text-label-lg whitespace-nowrap ${k === pagina ? "bg-surface-container text-primary border border-outline-variant" : "border border-transparent text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"}">${icone}<span>${nome}</span></a>`).join("");
-  // Empresa apagada: a aba dela some.
-  if (aba && !d.empresas.some((e) => e.id === aba)) aba = null;
-  const foco = document.activeElement?.id;
-  $("#miolo").innerHTML = ({ geral, empresas, tecnicos, historico: telaHistorico })[pagina]();
-  if (foco && foco !== "busca") document.getElementById(foco)?.focus();
+  // Empresa apagada: a aba e o endereço dela somem. O número pode voltar em uma empresa nova.
+  if (abas.some((id) => !d.empresas.some((e) => e.id === id))) guardarAbas(abas.filter((id) => d.empresas.some((e) => e.id === id)));
+  if (aba && !abas.includes(aba)) { aba = null; history.replaceState(null, "", "#empresas"); }
+  trocar($("#menu"), `<span class="px-md py-xs rotulo hidden lg:block">Controle central</span>` + MENU.map(([k, nome, icone]) => `
+    <a href="#${k}" ${k === pagina ? 'aria-current="page"' : ""} class="flex items-center gap-md px-md py-sm rounded text-label-lg whitespace-nowrap ${k === pagina ? "bg-surface-container text-primary border border-outline-variant" : "border border-transparent text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"}">${icone}<span>${nome}</span></a>`).join(""));
+  trocar($("#miolo"), ({ geral, empresas, tecnicos, historico: telaHistorico })[pagina]());
+}
+/** Só mexe na página quando o conteúdo muda, e mantém o foco e a rolagem de quem está usando. */
+function trocar(alvo, html) {
+  if (alvo.html === html) return;
+  const el = document.activeElement, { acao, id } = el.dataset;
+  const mesmo = !alvo.contains(el) ? "" : el.id ? `[id="${el.id}"]` : acao ? `[data-acao="${acao}"]${id ? `[data-id="${id}"]` : ""}` : `[href="${el.getAttribute("href")}"]`;
+  const posicao = mesmo ? [...alvo.querySelectorAll(mesmo)].indexOf(el) : 0;
+  const rolagem = alvo.onde === location.hash ? [...alvo.querySelectorAll(".overflow-x-auto")].map((x) => x.scrollLeft) : null;
+  alvo.innerHTML = alvo.html = html;
+  alvo.onde = location.hash;
+  const aberta = $("nav [aria-current]", alvo)?.parentElement;
+  if (rolagem) alvo.querySelectorAll(".overflow-x-auto").forEach((x, i) => (x.scrollLeft = rolagem[i] ?? 0));
+  else if (aberta) aberta.parentElement.scrollLeft = aberta.offsetLeft - aberta.parentElement.offsetLeft - 48;
+  if (mesmo) {
+    const iguais = alvo.querySelectorAll(mesmo);
+    (iguais[posicao] ?? iguais[0] ?? $("nav [aria-current]", alvo))?.focus({ preventScroll: true });
+  }
 }
 const topo = (titulo, texto, botoes = "") => `
   <div class="flex flex-wrap items-center justify-between gap-lg">
-    <div class="flex flex-col gap-xs"><h1 class="font-headline text-headline-lg">${titulo}</h1><p class="text-body-md text-on-surface-variant">${texto}</p></div>
+    <div class="flex flex-col gap-xs min-w-0 break-words"><h1 class="font-headline text-headline-lg">${titulo}</h1><p class="text-body-md text-on-surface-variant">${texto}</p></div>
     <div class="flex items-center gap-sm">${botoes}</div>
   </div>`;
 const vazio = (texto, botao = "") => `<div class="cartao p-2xl flex flex-col items-center gap-lg text-center"><p class="text-body-md text-on-surface-variant max-w-md">${texto}</p>${botao}</div>`;
@@ -167,10 +184,10 @@ function listaPcs(todos, nada) {
     <section class="xl:col-span-8 flex flex-col gap-md min-w-0">
       <div class="flex flex-wrap items-center gap-sm">${FILTROS.map(([k, nome, f]) => `<button type="button" id="f-${k}" data-acao="filtrar" data-id="${k}" aria-pressed="${filtro === k}" class="bt-p ${filtro === k ? "bg-primary text-on-primary" : "bg-surface-container-lowest border border-outline-variant text-on-surface-variant hover:text-on-surface"}">${nome} (${todos.filter(f).length})</button>`).join("")}
         <span class="ml-auto text-body-sm text-on-surface-variant">Clique em uma linha para ver mais</span></div>
-      ${lista.length ? tabela(["Dispositivo", "Empresa / IP", "Status", "Último sinal", "Ação"], lista.map((c) => `
+      ${lista.length ? tabela(["Dispositivo", aba ? "IP" : "Empresa / IP", "Status", "Último sinal", "Ação"], lista.map((c) => `
         <tr data-acao="escolher" data-id="${esc(c.id)}" class="cursor-pointer hover:bg-surface-container-low ${c.id === escolhido ? "bg-surface-container-low" : ""}">
-          <td class="px-md py-md">${duas(esc(nomePc(c)), `ID ${esc(idBonito(c.id))}`, "text-body-sm text-on-surface-variant tabular-nums")}</td>
-          <td class="px-md py-md"><div class="flex flex-col">${empresaDe(c) && aba !== c.empresa ? `<a href="#empresas/${c.empresa}" class="text-body-sm text-primary hover:underline">${esc(empresaDe(c).nome)}</a>` : `<span class="text-body-sm ${c.empresa ? "" : "text-warning"}">${esc(empresaDe(c)?.nome ?? "Escolha a empresa")}</span>`}<span class="font-mono text-mono-md text-on-surface-variant">${esc(c.ip || "—")}</span></div></td>
+          <td class="px-md py-md"><button type="button" id="c-${esc(c.id)}" data-acao="escolher" data-id="${esc(c.id)}" ${c.id === escolhido ? 'aria-current="true"' : ""} class="text-left">${duas(esc(nomePc(c)), `ID ${esc(idBonito(c.id))}`, "text-body-sm text-on-surface-variant tabular-nums")}</button></td>
+          <td class="px-md py-md"><div class="flex flex-col">${aba ? "" : empresaDe(c) ? `<a href="#empresas/${c.empresa}" class="text-body-sm text-primary hover:underline">${esc(empresaDe(c).nome)}</a>` : `<span class="text-body-sm text-warning">Escolha a empresa</span>`}<span class="font-mono text-mono-md text-on-surface-variant">${esc(c.ip || "—")}</span></div></td>
           <td class="px-md py-md">${selo(c)}</td>
           <td class="px-md py-md font-mono text-mono-md whitespace-nowrap">${quando(c.visto)}</td>
           <td class="px-md py-md text-right"><button type="button" id="e-${esc(c.id)}" data-acao="editar-computador" data-id="${esc(c.id)}" class="bt-p ${c.empresa ? "border border-outline-variant hover:bg-surface-container-low" : "bg-primary text-on-primary hover:bg-primary-container"}">${c.empresa ? "Editar" : "Organizar"}</button></td>
@@ -182,7 +199,7 @@ function listaPcs(todos, nada) {
 function inspetor(c) {
   if (!c) return "";
   const caixa = (nome, valor, larga) => `<div class="${larga ? "col-span-2" : ""} bg-surface-container-low rounded p-md flex flex-col gap-xs min-w-0"><dt class="rotulo">${nome}</dt><dd class="${larga ? "text-body-md" : "font-mono text-mono-md"} break-words">${esc(valor || "—")}</dd></div>`;
-  return `<aside aria-label="Computador escolhido" class="xl:col-span-4 cartao p-xl flex flex-col gap-lg min-w-0">
+  return `<aside id="detalhe" aria-label="Computador escolhido" class="xl:col-span-4 xl:sticky xl:top-20 scroll-mt-20 cartao p-xl flex flex-col gap-lg min-w-0">
     <header class="flex items-start justify-between gap-md pb-md border-b border-outline-variant"><div class="flex flex-col gap-xs min-w-0">
       <span class="rotulo !text-primary">Dispositivo</span><h2 class="font-headline text-headline-md break-words">${esc(nomePc(c))}</h2><span class="text-body-sm text-on-surface-variant">${esc(c.sistema.replace(/^[^/]* \/ /, "") || "Ainda não enviou os dados")}</span></div><span class="text-primary flex">${ic("dns")}</span></header>
     <dl class="grid grid-cols-2 gap-md">${caixa("Endereço IP", c.ip)}${caixa("Último sinal", quando(c.visto))}${caixa("Empresa", empresaDe(c)?.nome ?? "Sem empresa", 1)}
@@ -204,7 +221,7 @@ function contagem(l) {
 }
 function linhaDeAbas() {
   const uma = (href, nome, ativa, id) => `<div class="flex items-center shrink-0 border-r border-outline-variant border-t-2 ${ativa ? "bg-surface-container-lowest border-t-primary text-primary" : "border-t-transparent text-on-surface-variant hover:bg-surface-container"}">
-    <a href="${href}" ${ativa ? 'aria-current="page"' : ""} class="pl-lg ${id ? "pr-sm" : "pr-lg"} py-md text-label-lg max-w-[240px] truncate">${esc(nome)}</a>
+    <a href="${href}" ${ativa ? 'aria-current="page"' : ""} title="${esc(nome)}" class="pl-lg ${id ? "pr-sm" : "pr-lg"} py-md text-label-lg max-w-[240px] truncate">${esc(nome)}</a>
     ${id ? `<button type="button" data-acao="fechar-aba" data-id="${id}" aria-label="Fechar aba ${esc(nome)}" title="Fechar aba" class="mr-sm w-6 h-6 rounded grid place-items-center hover:bg-surface-container-high">${ic("close")}</button>` : ""}</div>`;
   return `<nav aria-label="Empresas abertas" class="-mt-xl -mx-xl flex overflow-x-auto bg-surface-container-low border-b border-outline-variant">
     ${uma("#empresas", "Todas as empresas", !aba)}${abas.map((id) => d.empresas.find((e) => e.id === id)).filter(Boolean).map((e) => uma(`#empresas/${e.id}`, `${e.nome} (${pcsDe(e).length})`, aba === e.id, e.id)).join("")}</nav>`;
@@ -224,7 +241,7 @@ function empresas() {
         <a href="#empresas/${x.id}" class="flex items-center gap-md group"><span class="text-primary flex">${ic("domain")}</span>
           <span class="flex-1 min-w-0 flex flex-col"><span class="text-title-md truncate group-hover:text-primary">${esc(x.nome)}</span><span class="text-body-sm text-on-surface-variant">${contagem(pcsDe(x))}</span></span>
           <span class="text-on-surface-variant flex">${ic("chevron_right")}</span></a>
-        ${x.observacao ? `<p class="text-body-sm text-on-surface-variant">${esc(x.observacao)}</p>` : ""}
+        ${x.observacao ? `<p class="text-body-sm text-on-surface-variant break-words">${esc(x.observacao)}</p>` : ""}
         <footer class="mt-auto flex justify-end gap-sm"><button type="button" id="ee-${x.id}" data-acao="editar-empresa" data-id="${x.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
           <button type="button" data-acao="apagar-empresa" data-id="${x.id}" class="bt-p text-error hover:bg-error-container">Apagar</button></footer>
       </article>`).join("")}</section>` : d.empresas.length ? vazio("Nenhuma empresa encontrada com essa busca.") : vazio("Cadastre a primeira empresa. Depois, abra a empresa e adicione os computadores.", botao));
@@ -243,20 +260,20 @@ function telaHistorico() {
   return topo("Histórico", "As 500 conexões mais recentes. A tela do cliente não é gravada.") + (lista.length ? tabela(["Início", "Técnico", "Computador", "Tipo", "Duração"], lista.map((h) => `
     <tr><td class="px-md py-md font-mono text-mono-md whitespace-nowrap">${hora(h.inicio)}</td><td class="px-md py-md text-title-sm">${esc(h.tecnico || "Sem identificação")}</td>
     <td class="px-md py-md">${duas(esc(h.nome), esc(h.empresa ?? "Sem empresa"))}</td><td class="px-md py-md text-body-md">${TIPOS[h.tipo] ?? "Outro"}</td>
-    <td class="px-md py-md text-body-md">${h.fim ? duracao(h.fim - h.inicio) : '<span class="selo selo-az">Em andamento</span>'}</td></tr>`)) : vazio("Nenhuma conexão registrada ainda."));
+    <td class="px-md py-md text-body-md">${h.fim ? duracao(h.fim - h.inicio) : '<span class="selo selo-az">Em andamento</span>'}</td></tr>`)) : vazio(historico.length ? "Nenhuma conexão encontrada com essa busca." : "Nenhuma conexão registrada ainda."));
 }
 
 // ------------------------------------------------------------ janelas
 function abrir(titulo, corpo, envio, botao, perigo) {
   const j = $("#janela");
-  j.innerHTML = `<form data-envio="${envio}" class="p-xl flex flex-col gap-lg"><h2 class="font-headline text-headline-md">${titulo}</h2>${corpo}
+  j.innerHTML = `<form data-envio="${envio}" class="p-xl flex flex-col gap-lg"><h2 id="titulo" class="font-headline text-headline-md">${titulo}</h2>${corpo}
     <p data-erro role="alert" hidden class="text-body-md text-error"></p>
     <footer class="flex justify-end gap-md pt-lg border-t border-outline-variant"><button type="button" data-acao="fechar" class="bt-2">Cancelar</button><button class="${perigo ? "bt-x" : "bt-1"}">${botao}</button></footer></form>`;
   j.showModal();
   ($("input:not([type=hidden]),select", j) ?? $("[data-acao=fechar]", j)).focus();
 }
 const oculto = (id) => `<input type="hidden" name="id" value="${esc(id)}">`;
-const texto = (t) => `<p class="text-body-md text-on-surface-variant">${t}</p>`;
+const texto = (t) => `<p class="break-words text-body-md text-on-surface-variant">${t}</p>`;
 function janelaEmpresa(e) {
   abrir(e ? "Editar empresa" : "Nova empresa", (e ? oculto(e.id) : "") + campo("nome", "Nome da empresa", e?.nome, 'required maxlength="80"') + campo("observacao", "Observação (opcional)", e?.observacao, 'maxlength="400"'), "empresa", "Salvar");
 }
@@ -286,7 +303,10 @@ const ACOES = {
   fechar: () => $("#janela").close(),
   sair: async () => { await pedir("sair"); d = null; entrada(false); },
   filtrar: (id) => { filtro = id; desenhar(); },
-  escolher: (id) => { escolhido = id; desenhar(); },
+  escolher: (id) => {
+    escolhido = id; desenhar();
+    if (innerWidth < 1280) $("#detalhe").scrollIntoView({ block: "nearest" }); // tela estreita: o detalhe fica abaixo da lista
+  },
   "nova-empresa": () => janelaEmpresa(), "editar-empresa": (id) => janelaEmpresa(achar(d.empresas, id)),
   juntar: (id) => janelaJuntar(achar(d.empresas, id)),
   "fechar-aba": (id) => {
@@ -323,6 +343,7 @@ document.addEventListener("submit", async (ev) => {
     if (envio === "juntar") {
       const ids = new FormData(f).getAll("pc"), empresa = Number(v.empresa), id = v.id.replace(/\s/g, "");
       if (!ids.length && !id) throw new Error("Marque um computador ou informe um ID.");
+      d = await pedir("tudo"); // um computador pode ter aparecido com a janela aberta
       for (const pc of ids) await pedir("computador", { id: pc, apelido: achar(d.computadores, pc)?.apelido ?? "", empresa });
       if (id) { const c = achar(d.computadores, id); await pedir("computador", { id, apelido: c?.apelido ?? "", empresa, novo: !c }); }
     } else await pedir(envio, v);
@@ -338,7 +359,7 @@ addEventListener("hashchange", () => {
   lerEndereco();
   historico = null; filtro = "todos"; busca = "";
   if ($("#busca")) $("#busca").value = "";
-  if (d) desenhar();
+  if (d) { desenhar(); scrollTo(0, 0); }
 });
 
 let antes = "";

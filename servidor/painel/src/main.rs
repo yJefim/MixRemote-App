@@ -16,6 +16,7 @@ use axum::{
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{net::{IpAddr, SocketAddr}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// O Cliente avisa a cada 15 segundos. Três avisos perdidos: desligado.
 const LIGADO: i64 = 50;
@@ -23,8 +24,13 @@ const DIAS_TECNICO: i64 = 30;
 const HORAS_ADM: i64 = 8;
 /// Computadores que ainda não têm empresa. O limite impede que alguém na rede encha o cadastro.
 const MAX_NOVOS: i64 = 200;
+/// Conexões registradas por computador: abertas ao mesmo tempo e em 24 horas. Os avisos chegam sem senha.
+const MAX_ABERTAS: i64 = 20;
+const MAX_POR_DIA: i64 = 500;
+/// Cada conferência de senha usa 19 MB de memória.
+const MAX_CONFERENCIAS: usize = 2;
 
-struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas }
+struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore }
 type E = State<Arc<Painel>>;
 
 struct Erro(StatusCode, String);
@@ -126,7 +132,13 @@ async fn conexao(State(p): E, Path(tipo): Path<String>, b: Bytes) -> R {
             "SELECT u.nome FROM entradas e JOIN usuarios u ON u.id=e.usuario WHERE e.programa=?1 AND e.expira>?2 ORDER BY e.expira DESC LIMIT 1",
             params![programa, t], |l| l.get(0)).optional()?;
         let ja = c.query_row("SELECT 1 FROM conexoes WHERE computador=?1 AND conexao=?2 AND fim IS NULL", params![id, n], |_| Ok(())).optional()?;
-        if ja.is_none() {
+        // Sem empresa, ou acima do limite: não registra.
+        let cabe: bool = c.query_row(
+            "SELECT empresa IS NOT NULL
+               AND (SELECT count(*) FROM conexoes WHERE computador=?1 AND fim IS NULL) < ?2
+               AND (SELECT count(*) FROM conexoes WHERE computador=?1 AND inicio>?3) < ?4
+             FROM computadores WHERE id=?1", params![id, MAX_ABERTAS, t - 86400, MAX_POR_DIA], |l| l.get(0))?;
+        if ja.is_none() && cabe {
             c.execute("INSERT INTO conexoes (computador, conexao, tecnico, programa, tipo, inicio) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![id, n, nome.unwrap_or(informado), programa, v["type"].as_i64().unwrap_or(0), t])?;
             c.execute("DELETE FROM conexoes WHERE fim<?1", [t - 365 * 86400])?;
@@ -148,14 +160,18 @@ fn quem(c: &Connection, token: &str, adm: bool) -> Result<Quem, Erro> {
     ).optional()?.ok_or(Erro(StatusCode::UNAUTHORIZED, "Entre com o seu usuário.".into()))
 }
 
-/// Confere usuário e senha e devolve o código de entrada.
+async fn vaga(p: &Painel) -> Result<SemaphorePermit<'_>, Erro> {
+    p.vagas.acquire().await.map_err(|_| Erro(StatusCode::SERVICE_UNAVAILABLE, "Tente de novo.".into()))
+}
+
+/// Confere usuário e senha e devolve o código de entrada. Quem chama segura uma `vaga`.
 fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<(String, Quem), Erro> {
     let (usuario, senha) = (texto(v, "usuario", 60), v["senha"].as_str().unwrap_or(""));
     let t = agora();
     // Quem erra pela rede não bloqueia o administrador, que só entra por este computador.
     let tipo = if adm { "adm" } else { "tec" };
     let chaves = [format!("{tipo}:{}", usuario.to_lowercase()), format!("{tipo}:{de}")];
-    if p.tentativas.bloqueado(&chaves, t) {
+    if !p.tentativas.tentar(&chaves, t) {
         return Err(Erro(StatusCode::TOO_MANY_REQUESTS, "Muitas tentativas. Espere 15 minutos.".into()));
     }
     let achado: Option<(i64, String, String)> = {
@@ -167,7 +183,6 @@ fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<(String, Quem)
     let vazia = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let certa = senha.len() <= 200 && seguranca::confere(senha, achado.as_ref().map_or(vazia, |x| &x.2));
     let Some((id, nome, _)) = achado.filter(|_| certa) else {
-        p.tentativas.errou(&chaves, t);
         return Err(Erro(StatusCode::UNAUTHORIZED, "Usuário ou senha incorretos.".into()));
     };
     p.tentativas.acertou(&chaves);
@@ -214,6 +229,7 @@ fn token_tec(h: &HeaderMap) -> &str {
 }
 async fn tec_entrar(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
     let v = corpo(&b)?;
+    let _vaga = vaga(&p).await?;
     let (token, q) = tokio::task::block_in_place(|| entrar(&p, &v, false, ip(a)))?;
     ok(json!({ "token": token, "nome": q.nome, "usuario": q.usuario }))
 }
@@ -263,6 +279,7 @@ fn repetido(e: rusqlite::Error, aviso: &str) -> Erro {
 async fn adm(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, Path(acao): Path<String>, h: HeaderMap, b: Bytes) -> R {
     daqui(a, &h, true)?;
     let v = if b.is_empty() { json!({}) } else { corpo(&b)? };
+    let _vaga = if matches!(acao.as_str(), "entrar" | "criar") { Some(vaga(&p).await?) } else { None };
     tokio::task::block_in_place(|| adm_acao(&p, &acao, &v, token_adm(&h), ip(a)))
 }
 
@@ -324,10 +341,11 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
         "empresa" => {
             let (nome, obs) = (texto(v, "nome", 80), texto(v, "observacao", 400));
             if nome.is_empty() { return erro("Escreva o nome da empresa."); }
-            match numero("id") {
+            let n = match numero("id") {
                 Some(id) => c.execute("UPDATE empresas SET nome=?1, observacao=?2 WHERE id=?3", params![nome, obs, id]),
                 None => c.execute("INSERT INTO empresas (nome, observacao) VALUES (?1, ?2)", params![nome, obs]),
             }.map_err(|e| repetido(e, "Já existe uma empresa com esse nome."))?;
+            if n == 0 { return erro("Essa empresa não existe mais."); }
         }
         "empresa-apagar" => { c.execute("DELETE FROM empresas WHERE id=?1", [numero("id")])?; }
         "computador" => {
@@ -340,7 +358,8 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             if v["novo"] == true {
                 c.execute("INSERT INTO computadores (id, criado) VALUES (?1, ?2)", params![id, agora()]).map_err(|e| repetido(e, "Esse ID já está cadastrado."))?;
             }
-            c.execute("UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3", params![texto(v, "apelido", 80), empresa, id])?;
+            let n = c.execute("UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3", params![texto(v, "apelido", 80), empresa, id])?;
+            if n == 0 { return erro("Esse computador não está mais no painel."); }
         }
         "computador-apagar" => { c.execute("DELETE FROM computadores WHERE id=?1", [texto(v, "id", 24)])?; }
         "encerrar" => { c.execute("UPDATE computadores SET encerrar=1 WHERE id=?1", [texto(v, "id", 24)])?; }
@@ -356,7 +375,8 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             match numero("id") {
                 Some(id) => {
                     if id == eu.id && !ativo { return erro("Você não pode desativar o seu próprio usuário."); }
-                    c.execute("UPDATE usuarios SET nome=?1, usuario=?2, ativo=?3, senha=coalesce(?4, senha) WHERE id=?5", params![nome, usuario, ativo, s, id]).map_err(aviso)?;
+                    let n = c.execute("UPDATE usuarios SET nome=?1, usuario=?2, ativo=?3, senha=coalesce(?4, senha) WHERE id=?5", params![nome, usuario, ativo, s, id]).map_err(aviso)?;
+                    if n == 0 { return erro("Esse técnico não existe mais."); }
                     // Senha nova ou acesso desativado: quem estava dentro precisa entrar de novo.
                     if s.is_some() || !ativo {
                         c.execute("DELETE FROM entradas WHERE usuario=?1 AND token<>?2", params![id, seguranca::resumo(token)])?;
@@ -444,12 +464,12 @@ async fn main() {
     let c = banco::abrir(&banco).unwrap_or_else(|e| panic!("não abriu {banco}: {e}"));
     if std::env::args().nth(2).as_deref() == Some("nova-senha") {
         match nova_senha(&c) {
-            Ok((usuario, senha)) => println!("Usuário: {usuario}\nNova senha: {senha}\n\nEntre no painel e troque em Técnicos > Editar."),
+            Ok((usuario, senha)) => println!("Usuário: {usuario}\nNova senha: {senha}\n\nEntre no painel e troque em Técnicos > Editar.\nSe aparecer \"Muitas tentativas\", espere 15 minutos e entre com a senha nova."),
             Err(e) => { eprintln!("{e}"); std::process::exit(1) }
         }
         return;
     }
-    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default() });
+    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS) });
     let (copia, nome) = (p.clone(), banco.clone());
     std::thread::spawn(move || loop {
         if let Err(e) = banco::copiar(&copia.banco.lock().unwrap(), &nome) { eprintln!("cópia do cadastro: {e}"); }
