@@ -3,6 +3,24 @@
 mod windows;
 #[cfg(windows)]
 pub use crate::windows::Coletor;
+#[cfg(windows)]
+pub mod servicos;
+
+/// Parar um destes derruba o Windows, a rede, a proteção ou o próprio acesso remoto. Não param nem por engano,
+/// nem por serem parte de outro pedido.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn essencial(servico: &str) -> bool {
+    const LISTA: &[&str] = &[
+        "mixremotecliente", // o acesso remoto
+        "rpcss", "rpceptmapper", "dcomlaunch", "lsm", "samss", "eventlog", "plugplay", "power", "profsvc", "schedule", "gpsvc", // Windows
+        "brokerinfrastructure", "systemeventsbroker", "coremessagingregistrar", "staterepository", "usermanager", "winmgmt",
+        "cryptsvc", "trustedinstaller", "keyiso", "vaultsvc", "netlogon", "ntds", "kdc",
+        "bfe", "mpssvc", "windefend", "wdnissvc", "sense", "wscsvc", "securityhealthservice", "mdcoresvc", // proteção
+        "dhcp", "dnscache", "nsi", "nlasvc", "netprofm", "wcmsvc", "wlansvc", "lanmanworkstation", // rede
+    ];
+    // Serviços por usuário têm um sufixo, como "CDPUserSvc_3a1f2".
+    LISTA.contains(&servico.to_lowercase().as_str())
+}
 
 /// Pentes de memória, da tabela SMBIOS que o fabricante grava na placa-mãe (registros do tipo 17).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -107,6 +125,38 @@ mod testes {
             pentes(&t[..n]);
         }
         assert!(pentes(&[17, 0, 0, 0, 0, 0]).is_empty());
+    }
+
+    #[test]
+    fn essenciais_sem_olhar_maiusculas() {
+        for s in ["RpcSs", "WinDefend", "MixRemoteCliente", "Dhcp"] {
+            assert!(super::essencial(s), "{s}");
+        }
+        for s in ["Spooler", "MSSQLSERVER", "W32Time", ""] {
+            assert!(!super::essencial(s), "{s}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn servicos_neste_computador() {
+        use super::servicos::{listar, mudar, Acao};
+        let achar = |nome: &str| listar().unwrap().into_iter().find(|s| s["nome"] == nome);
+        let todos = listar().unwrap();
+        println!("{} serviços; {} e {}", todos.len(), achar("Spooler").unwrap(), achar("RpcSs").unwrap());
+        assert!(todos.len() > 50);
+        assert_eq!(achar("RpcSs").unwrap()["essencial"], true);
+        println!("iniciar: {:?}", mudar("Spooler", Acao::Iniciar));
+        assert_eq!(achar("Spooler").unwrap()["estado"], "ligado");
+        println!("reiniciar: {:?}", mudar("Spooler", Acao::Reiniciar).unwrap());
+        assert_eq!(achar("Spooler").unwrap()["estado"], "ligado");
+        mudar("Spooler", Acao::Parar).unwrap();
+        assert_eq!(achar("Spooler").unwrap()["estado"], "parado");
+        for s in ["RpcSs", "rpcss", "WinDefend", "EventLog"] {
+            println!("{s}: {}", mudar(s, Acao::Parar).unwrap_err());
+        }
+        assert_eq!(achar("EventLog").unwrap()["estado"], "ligado");
+        println!("inexistente: {}", mudar("NaoExiste \" & calc", Acao::Iniciar).unwrap_err());
     }
 
     #[cfg(windows)]
