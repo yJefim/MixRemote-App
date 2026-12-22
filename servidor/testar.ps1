@@ -110,6 +110,11 @@ switch ($Etapa) {
     Painel 'entrar' @{ usuario = 'teste'; senha = $e.painel } | Out-Null
     $pc = (Painel 'tudo').computadores | Where-Object id -eq $e.id
     Conferir "painel mostra o técnico conectado ($($pc.tecnico))" ($pc.tecnico -eq 'Lucas Teste')
+    # Tira o Técnico da frente para fotografar a janela de aviso do Cliente.
+    $janela = Add-Type -Name Janela -PassThru -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l); public delegate bool P(IntPtr h, IntPtr l); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint id); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h); public static void Minimizar(uint q) { EnumWindows((h, l) => { uint id; GetWindowThreadProcessId(h, out id); if (id == q && IsWindowVisible(h)) ShowWindow(h, 6); return true; }, IntPtr.Zero); }'
+    Get-Process MixRemoteTecnico -ErrorAction SilentlyContinue | ForEach-Object { ($janela | Where-Object Name -eq 'Janela')::Minimizar($_.Id) }
+    Start-Sleep 4
+    Foto 'aviso'
     Painel 'encerrar' @{ id = $e.id } | Out-Null
     Esperar 'painel encerra a sessão' 40 { $null -eq ((Painel 'tudo').computadores | Where-Object id -eq $e.id).tecnico } | Out-Null
     Foto 'encerrado'
