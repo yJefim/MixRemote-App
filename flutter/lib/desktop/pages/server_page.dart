@@ -21,6 +21,7 @@ import '../../common/widgets/chat_page.dart';
 import '../../models/file_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
+import 'package:flutter_hbb/mixremote/variante.dart';
 
 /// Set only by this window's own close control, and only once the user has confirmed. Any other
 /// way the window can go - a session logout closing every window, the window manager, a native
@@ -200,7 +201,7 @@ class ConnectionManagerState extends State<ConnectionManager>
             child: DesktopTab(
               showTitle: false,
               showMaximize: false,
-              showMinimize: true,
+              showMinimize: !mixCliente,
               showClose: true,
               onWindowCloseButton: handleWindowCloseButton,
               controller: serverModel.tabController,
@@ -371,6 +372,7 @@ Widget buildConnectionCard(Client client) {
         client.type_() == ClientType.file ||
                 client.type_() == ClientType.portForward ||
                 client.type_() == ClientType.terminal ||
+                mixCliente ||
                 client.disconnected
             ? Offstage()
             : _PrivilegeBoard(client: client),
@@ -1040,7 +1042,7 @@ class _CmControlPanel extends StatelessWidget {
               child: buildButton(context,
                   color: Colors.redAccent,
                   onClick: handleDisconnect,
-                  text: 'Disconnect',
+                  text: mixCliente ? 'Encerrar acesso' : 'Disconnect',
                   icon: Icon(
                     Icons.link_off_rounded,
                     color: Colors.white,

@@ -18,6 +18,7 @@ import '../mobile/pages/server_page.dart';
 import '../mobile/widgets/android_file_transfer_setup.dart';
 import '../utils/android_documents.dart';
 import 'model.dart';
+import 'package:flutter_hbb/mixremote/variante.dart';
 
 const kLoginDialogTag = "LOGIN";
 
@@ -591,7 +592,8 @@ class ServerModel with ChangeNotifier {
     // Only do the hidden task when on Desktop.
     if (client.authorized && isDesktop) {
       cmHiddenTimer = Timer(const Duration(seconds: 3), () {
-        if (!hideCm) windowManager.minimize();
+        // MixRemote: o aviso não se recolhe sozinho.
+        if (!hideCm && !mixCliente) windowManager.minimize();
         cmHiddenTimer = null;
       });
     }
