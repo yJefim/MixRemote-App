@@ -28,7 +28,7 @@ O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a m
 
 - `POST /api/heartbeat`: o Cliente avisa a cada 15 segundos que está ligado (a cada 3 durante uma conexão). A resposta pode pedir para encerrar as conexões.
 - `POST /api/sysinfo`: nome do computador, usuário, Windows, memória e versão.
-- `POST /api/audit/conn`: início e fim de cada conexão. Só registra computador que já tem empresa, até 20 conexões abertas ao mesmo tempo e 500 por dia em cada um.
+- `POST /api/audit/conn`: início e fim de cada conexão. Registra, por computador, até 20 conexões abertas ao mesmo tempo e 500 por dia (50 enquanto não tiver empresa).
 - `/tec/entrar`, `/tec/lista`, `/tec/sair`: usados pelo MixRemote Técnico.
 - `/adm/*`: usados pela página do painel. Respondem só a este computador.
 

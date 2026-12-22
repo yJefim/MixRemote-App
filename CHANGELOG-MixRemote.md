@@ -2,6 +2,15 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.5.1 (22/12/2026)
+
+- **Abas:** com muitas empresas, a roda do mouse anda na linha de abas e a aba aberta sempre aparece. Cada técnico tem as suas abas, mesmo no mesmo computador, e cada aba guarda a sua rolagem.
+- **Aba da empresa:** a tabela mostra só o IP, sem repetir o nome da empresa.
+- **Painel:** a atualização automática não tira mais o foco nem volta a página ao topo; o detalhe do computador acompanha a lista longa; uso pelo teclado e em telas estreitas corrigido.
+- **Segurança:** o limite de cinco erros de senha vale também para pedidos simultâneos; há um teto de conexões registradas por computador; a instalação refaz todas as permissões da pasta da chave; a publicação só aceita o que sai do nosso `main`.
+- **Cópia diária:** não guarda mais as entradas abertas.
+- **Teste em Windows:** confere a volta do Cliente no meio do atendimento e a abertura da sessão de arquivos.
+
 ## beta 0.5.0 (22/12/2026)
 
 - **Empresas em abas**, no Técnico e no painel: clicar em uma empresa abre a aba dela, só com os computadores dela. As abas abertas voltam na próxima vez.

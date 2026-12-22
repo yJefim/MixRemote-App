@@ -152,21 +152,21 @@ test("a cópia do dia não leva as entradas abertas", async () => {
   assert.deepEqual(e.j, { primeira: false, nome: null });
 });
 
-test("conexões: só de computador com empresa, 20 abertas e 500 por dia", async () => {
+test("conexões: 20 abertas; por dia, 50 sem empresa e 500 com empresa", async () => {
   const pc = { id: "222333444", uuid: "dXVpZC0y" }, peer = ["111", "PC-TESTE"];
   const abrir = (n) => api("audit/conn", { ...pc, conn_id: n, peer, type: 0 }), fechar = (n) => api("audit/conn", { ...pc, conn_id: n, action: "close" });
   const dele = async () => (await adm("historico")).j.filter((h) => h.computador === pc.id);
   await api("sysinfo", { ...pc, hostname: "CAIXA-09" });
-  await abrir(1);
-  assert.equal((await dele()).length, 0, "sem empresa não registra");
+  for (let n = 1; n <= 60; n++) { await abrir(n); await fechar(n); }
+  assert.equal((await dele()).length, 50, "sem empresa o limite é menor");
   await adm("empresa", { nome: "Mercado Exemplo" });
   await adm("computador", { id: pc.id, apelido: "", empresa: (await adm("tudo")).j.empresas[0].id });
   for (let n = 1; n <= 25; n++) assert.equal((await abrir(n)).t, "");
-  assert.equal((await dele()).length, 20);
+  assert.equal((await dele()).length, 70);
   for (let n = 1; n <= 20; n++) await fechar(n);
   assert.ok((await dele()).every((h) => h.fim));
   const sessao = async () => (await adm("tudo")).j.computadores.find((c) => c.id === pc.id).tecnico;
-  for (let n = 21; n <= 499; n++) { await abrir(n); await fechar(n); }
+  for (let n = 71; n <= 499; n++) { await abrir(n); await fechar(n); }
   await abrir(500); assert.equal(await sessao(), "PC-TESTE"); await fechar(500);
   await abrir(501); assert.equal(await sessao(), null, "a de número 501 não entra");
 });

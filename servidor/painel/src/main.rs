@@ -27,6 +27,7 @@ const MAX_NOVOS: i64 = 200;
 /// Conexões registradas por computador: abertas ao mesmo tempo e em 24 horas. Os avisos chegam sem senha.
 const MAX_ABERTAS: i64 = 20;
 const MAX_POR_DIA: i64 = 500;
+const MAX_POR_DIA_SEM_EMPRESA: i64 = 50;
 /// Cada conferência de senha usa 19 MB de memória.
 const MAX_CONFERENCIAS: usize = 2;
 
@@ -132,12 +133,10 @@ async fn conexao(State(p): E, Path(tipo): Path<String>, b: Bytes) -> R {
             "SELECT u.nome FROM entradas e JOIN usuarios u ON u.id=e.usuario WHERE e.programa=?1 AND e.expira>?2 ORDER BY e.expira DESC LIMIT 1",
             params![programa, t], |l| l.get(0)).optional()?;
         let ja = c.query_row("SELECT 1 FROM conexoes WHERE computador=?1 AND conexao=?2 AND fim IS NULL", params![id, n], |_| Ok(())).optional()?;
-        // Sem empresa, ou acima do limite: não registra.
         let cabe: bool = c.query_row(
-            "SELECT empresa IS NOT NULL
-               AND (SELECT count(*) FROM conexoes WHERE computador=?1 AND fim IS NULL) < ?2
-               AND (SELECT count(*) FROM conexoes WHERE computador=?1 AND inicio>?3) < ?4
-             FROM computadores WHERE id=?1", params![id, MAX_ABERTAS, t - 86400, MAX_POR_DIA], |l| l.get(0))?;
+            "SELECT (SELECT count(*) FROM conexoes WHERE computador=?1 AND fim IS NULL) < ?2
+               AND (SELECT count(*) FROM conexoes WHERE computador=?1 AND inicio>?3) < iif(empresa IS NULL, ?5, ?4)
+             FROM computadores WHERE id=?1", params![id, MAX_ABERTAS, t - 86400, MAX_POR_DIA, MAX_POR_DIA_SEM_EMPRESA], |l| l.get(0))?;
         if ja.is_none() && cabe {
             c.execute("INSERT INTO conexoes (computador, conexao, tecnico, programa, tipo, inicio) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![id, n, nome.unwrap_or(informado), programa, v["type"].as_i64().unwrap_or(0), t])?;
@@ -464,7 +463,7 @@ async fn main() {
     let c = banco::abrir(&banco).unwrap_or_else(|e| panic!("não abriu {banco}: {e}"));
     if std::env::args().nth(2).as_deref() == Some("nova-senha") {
         match nova_senha(&c) {
-            Ok((usuario, senha)) => println!("Usuário: {usuario}\nNova senha: {senha}\n\nEntre no painel e troque em Técnicos > Editar.\nSe aparecer \"Muitas tentativas\", espere 15 minutos e entre com a senha nova."),
+            Ok((usuario, senha)) => println!("Usuário: {usuario}\nNova senha: {senha}\n\nEntre no painel e troque em Técnicos > Editar."),
             Err(e) => { eprintln!("{e}"); std::process::exit(1) }
         }
         return;
