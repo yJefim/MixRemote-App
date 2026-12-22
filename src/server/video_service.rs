@@ -1186,7 +1186,7 @@ fn get_recorder(
     let root = crate::platform::is_root();
     #[cfg(not(windows))]
     let root = false;
-    let recorder = if record_incoming {
+    let recorder = if record_incoming && !crate::is_custom_client() {
         use crate::hbbs_http::record_upload;
 
         let tx = if record_upload::is_enable() {

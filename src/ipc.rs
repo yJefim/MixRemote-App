@@ -1004,7 +1004,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                 if name == "id" {
                     value = Some(Config::get_id());
                 } else if name == "temporary-password" {
-                    value = Some(password::temporary_password());
+                    // MixRemote: a senha de uso único só sai para o portal.
+                    value = Some(String::new());
                 } else if name == "permanent-password-storage-and-salt" {
                     let (storage, salt) = Config::get_local_permanent_password_storage_and_salt();
                     value = Some(storage + "\n" + &salt);
@@ -1047,6 +1048,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     value = crate::audio_service::get_voice_call_input_device();
                 } else if name == "unlock-pin" {
                     value = Some(Config::get_unlock_pin());
+                } else if crate::mixremote::e_canal(&name) {
+                    value = crate::mixremote::ipc_ler(&name);
                 } else {
                     value = None;
                 }
@@ -1064,7 +1067,7 @@ async fn handle(data: Data, stream: &mut Connection) {
                         Config::set_id(&value);
                     }
                 } else if name == "temporary-password" {
-                    password::update_temporary_password();
+                    return; // MixRemote: só o portal pede senha.
                 } else if name == "permanent-password" {
                     if Config::is_disable_change_permanent_password() {
                         log::warn!("Changing permanent password is disabled");
@@ -1109,6 +1112,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     crate::audio_service::set_voice_call_input_device(Some(value), true);
                 } else if name == "unlock-pin" {
                     Config::set_unlock_pin(&value);
+                } else if crate::mixremote::e_canal(&name) {
+                    crate::mixremote::ipc_gravar(&name, &value);
                 } else {
                     return;
                 }

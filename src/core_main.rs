@@ -142,6 +142,11 @@ pub fn core_main() -> Option<CoreMainAction> {
         base::platform::windows::start_cpu_performance_monitor();
     }
     #[cfg(feature = "flutter")]
+    // MixRemote: conexões só pelo link do portal, que chega sem parâmetro.
+    if _is_flutter_invoke_new_connection && crate::is_custom_client() {
+        return None;
+    }
+    #[cfg(feature = "flutter")]
     if _is_flutter_invoke_new_connection {
         return core_main_invoke_new_connection(std::env::args()).map(CoreMainAction::StartUi);
     }

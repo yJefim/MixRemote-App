@@ -332,8 +332,9 @@ impl RendezvousMediator {
             }
         }
         crate::hbbs_http::sync::start();
+        crate::mixremote::iniciar_agente();
         #[cfg(target_os = "windows")]
-        if crate::platform::is_installed() && crate::is_server() {
+        if !crate::is_custom_client() && crate::platform::is_installed() && crate::is_server() {
             crate::updater::start_auto_update();
         }
         check_zombie();

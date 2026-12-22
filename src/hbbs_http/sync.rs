@@ -45,6 +45,12 @@ pub fn start() {
     let _sender = SENDER.lock().unwrap();
 }
 
+/// Usado por `crate::mixremote`: encerra conexões pelo número.
+#[cfg(not(target_os = "ios"))]
+pub fn disconnect(conns: Vec<i32>) {
+    SENDER.lock().unwrap().send(conns).ok();
+}
+
 #[cfg(not(target_os = "ios"))]
 pub fn signal_receiver() -> broadcast::Receiver<Vec<i32>> {
     SENDER.lock().unwrap().subscribe()
