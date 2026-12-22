@@ -1,6 +1,7 @@
 # Gera o MixRemote Técnico e o MixRemote Cliente para Windows x64.
 # Passos extraídos de workflows-rustdesk/flutter-build.yml e bridge.yml (RustDesk 1.5.5).
-# Conferência a cada envio; geração dos programas só à mão ou em uma tag v*.
+# A cada envio, gera uma PROVA com endereços fictícios quando faltam as variáveis do repositório.
+# Uma tag v* exige as variáveis reais.
 name: MixRemote
 
 on:
@@ -72,22 +73,28 @@ jobs:
 
   conferir:
     name: Conferir a configuração
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'pull_request'
     needs: [segredos, testes]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      prova: ${{ steps.variaveis.outputs.prova }}
     env:
       PORTAL: ${{ vars.MIXREMOTE_PORTAL }}
       HBBS: ${{ vars.MIXREMOTE_HBBS }}
       CHAVE: ${{ vars.MIXREMOTE_CHAVE_HBBS }}
     steps:
       - name: Variáveis do repositório
+        id: variaveis
         run: |
           falta=0
           for v in PORTAL HBBS CHAVE; do
-            if [ -z "${!v}" ]; then echo "::error::Falta a variável MIXREMOTE_${v/CHAVE/CHAVE_HBBS} (Settings > Secrets and variables > Actions > Variables)"; falta=1; fi
+            if [ -z "${!v}" ]; then echo "::warning::Falta a variável MIXREMOTE_${v/CHAVE/CHAVE_HBBS} (Settings > Secrets and variables > Actions > Variables)"; falta=1; fi
           done
-          exit $falta
+          if [ "$falta" = 1 ]; then
+            echo "prova=-PROVA" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then exit 1; fi
+          fi
 
   ponte:
     name: Ponte Flutter e Rust
@@ -132,7 +139,7 @@ jobs:
 
   windows:
     name: Windows x64 (${{ matrix.variante }})
-    needs: ponte
+    needs: [conferir, ponte]
     runs-on: windows-2022
     timeout-minutes: 240
     strategy:
@@ -142,9 +149,9 @@ jobs:
     env:
       # Não são segredos: os endereços e a chave pública acompanham o programa.
       MIXREMOTE_VARIANTE: ${{ matrix.variante }}
-      MIXREMOTE_PORTAL: ${{ vars.MIXREMOTE_PORTAL }}
-      MIXREMOTE_HBBS: ${{ vars.MIXREMOTE_HBBS }}
-      MIXREMOTE_CHAVE_HBBS: ${{ vars.MIXREMOTE_CHAVE_HBBS }}
+      MIXREMOTE_PORTAL: ${{ needs.conferir.outputs.prova && 'https://portal.exemplo.invalid' || vars.MIXREMOTE_PORTAL }}
+      MIXREMOTE_HBBS: ${{ needs.conferir.outputs.prova && 'hbbs.exemplo.invalid' || vars.MIXREMOTE_HBBS }}
+      MIXREMOTE_CHAVE_HBBS: ${{ needs.conferir.outputs.prova && 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' || vars.MIXREMOTE_CHAVE_HBBS }}
       MIXREMOTE_CODIGO_FONTE: ${{ github.server_url }}/${{ github.repository }}/tree/${{ github.sha }}
       ASSINAR: ${{ secrets.MIXREMOTE_PFX_BASE64 != '' && secrets.MIXREMOTE_PFX_SENHA != '' }}
     steps:
@@ -297,6 +304,7 @@ jobs:
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ env.NOME }}-windows-x64
+          name: ${{ env.NOME }}-windows-x64${{ needs.conferir.outputs.prova }}
+          retention-days: 14
           path: saida
           if-no-files-found: error
