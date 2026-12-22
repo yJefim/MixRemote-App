@@ -77,6 +77,25 @@ fn conhecido(c: &Connection, v: &Value) -> Result<Option<String>, Erro> {
     }
 }
 
+/// Refaz o que o Cliente informou, só com os campos conhecidos e em quantidade limitada.
+fn desempenho(v: &Value, t: i64) -> Option<Value> {
+    if !v.is_object() { return None; }
+    let n = |v: &Value, campo: &str| v[campo].as_u64().filter(|x| *x < 1 << 53);
+    let lista = |v: &Value, max: usize, f: &dyn Fn(&Value) -> Value| -> Vec<Value> {
+        v.as_array().map(|l| l.iter().take(max).map(f).collect()).unwrap_or_default()
+    };
+    let (cpu, mem) = (&v["cpu"], &v["memoria"]);
+    Some(json!({
+        "em": t,
+        "cpu": { "modelo": texto(cpu, "modelo", 80), "nucleos": n(cpu, "nucleos"), "logicos": n(cpu, "logicos"), "uso": n(cpu, "uso").map(|x| x.min(100)) },
+        "memoria": { "total": n(mem, "total"), "usada": n(mem, "usada"), "pentes": lista(&mem["pentes"], 16, &|p| json!({
+            "modelo": texto(p, "modelo", 80), "tipo": texto(p, "tipo", 10), "tamanho": n(p, "tamanho"), "mhz": n(p, "mhz") })) },
+        "discos": lista(&v["discos"], 32, &|d| json!({
+            "modelo": texto(d, "modelo", 80), "tipo": texto(d, "tipo", 10), "tamanho": n(d, "tamanho"),
+            "volumes": lista(&d["volumes"], 26, &|x| json!({ "letra": texto(x, "letra", 1), "total": n(x, "total"), "livre": n(x, "livre") })) })),
+    }))
+}
+
 async fn sinal(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
     let v = corpo(&b)?;
     let c = p.banco.lock().unwrap();
@@ -86,7 +105,8 @@ async fn sinal(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -
         return ok(if existe { json!({}) } else { json!({ "sysinfo": true }) });
     };
     let t = agora();
-    c.execute("UPDATE computadores SET visto=?1, ip=?2 WHERE id=?3", params![t, ip(a).to_string(), id])?;
+    c.execute("UPDATE computadores SET visto=?1, ip=?2, desempenho=coalesce(?4, desempenho) WHERE id=?3",
+        params![t, ip(a).to_string(), id, desempenho(&v["desempenho"], t).map(|x| x.to_string())])?;
     let abertas: Vec<i64> = v["conns"].as_array().map(|l| l.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
     banco::conferir_conexoes(&c, &id, &abertas, t)?;
     let encerrar: bool = c.query_row("SELECT encerrar FROM computadores WHERE id=?1", [&id], |l| l.get(0))?;
@@ -149,6 +169,16 @@ async fn conexao(State(p): E, Path(tipo): Path<String>, b: Bytes) -> R {
 // ---------------------------------------------------------------- entrada
 
 struct Quem { id: i64, nome: String, usuario: String }
+/// O que o técnico pode fazer. Conferido a cada pedido: mudar o perfil vale na hora.
+struct Pode { perfil: Option<i64>, conectar: bool, editar: bool, todas: bool }
+const TUDO: Pode = Pode { perfil: None, conectar: true, editar: true, todas: true };
+
+fn pode(c: &Connection, usuario: i64) -> Result<Pode, Erro> {
+    Ok(c.query_row(
+        "SELECT u.perfil, u.adm OR coalesce(p.conectar,0), u.adm OR coalesce(p.editar,0), u.adm OR coalesce(p.todas,0)
+         FROM usuarios u LEFT JOIN perfis p ON p.id=u.perfil WHERE u.id=?1",
+        [usuario], |l| Ok(Pode { perfil: l.get(0)?, conectar: l.get(1)?, editar: l.get(2)?, todas: l.get(3)? }))?)
+}
 
 fn quem(c: &Connection, token: &str, adm: bool) -> Result<Quem, Erro> {
     c.query_row(
@@ -198,25 +228,28 @@ fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<(String, Quem)
 
 // ---------------------------------------------------------------- listas
 
-fn empresas(c: &Connection) -> Result<Vec<Value>, Erro> {
-    let mut b = c.prepare_cached("SELECT id, nome, observacao FROM empresas ORDER BY nome COLLATE NOCASE")?;
-    let l = b.query_map([], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?, "observacao": l.get::<_, String>(2)? })))?;
+fn empresas(c: &Connection, pode: &Pode) -> Result<Vec<Value>, Erro> {
+    let mut b = c.prepare_cached("SELECT id, nome, observacao FROM empresas
+        WHERE ?1 OR id IN (SELECT empresa FROM perfil_empresas WHERE perfil=?2) ORDER BY nome COLLATE NOCASE")?;
+    let l = b.query_map(params![pode.todas, pode.perfil], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?, "observacao": l.get::<_, String>(2)? })))?;
     Ok(l.collect::<Result<_, _>>()?)
 }
 
-fn computadores(c: &Connection, tudo: bool) -> Result<Vec<Value>, Erro> {
+/// Os sem empresa só aparecem no painel (`tudo`).
+fn computadores(c: &Connection, pode: &Pode, tudo: bool) -> Result<Vec<Value>, Erro> {
     let mut b = c.prepare_cached(
         "SELECT c.id, c.empresa, c.apelido, c.nome, c.usuario, c.sistema, c.processador, c.memoria, c.versao, c.ip, c.visto,
-           (SELECT group_concat(DISTINCT x.tecnico) FROM conexoes x WHERE x.computador=c.id AND x.fim IS NULL)
-         FROM computadores c WHERE ?1 OR c.empresa IS NOT NULL ORDER BY coalesce(nullif(c.apelido,''), c.nome, c.id) COLLATE NOCASE")?;
+           (SELECT group_concat(DISTINCT x.tecnico) FROM conexoes x WHERE x.computador=c.id AND x.fim IS NULL), c.desempenho
+         FROM computadores c WHERE ?1 OR (c.empresa IS NOT NULL AND (?2 OR c.empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=?3))) ORDER BY coalesce(nullif(c.apelido,''), c.nome, c.id) COLLATE NOCASE")?;
     let t = agora();
-    let l = b.query_map([tudo], |l| {
+    let l = b.query_map(params![tudo, pode.todas, pode.perfil], |l| {
         let visto: Option<i64> = l.get(10)?;
         let ligado = visto.is_some_and(|x| t - x <= LIGADO);
         let s = |i: usize| l.get::<_, String>(i);
         Ok(json!({ "id": s(0)?, "empresa": l.get::<_, Option<i64>>(1)?, "apelido": s(2)?, "nome": s(3)?, "usuario": s(4)?,
             "sistema": s(5)?, "processador": s(6)?, "memoria": s(7)?, "versao": s(8)?, "ip": s(9)?, "visto": visto,
-            "ligado": ligado, "tecnico": l.get::<_, Option<String>>(11)?.filter(|_| ligado) }))
+            "ligado": ligado, "tecnico": l.get::<_, Option<String>>(11)?.filter(|_| ligado),
+            "desempenho": l.get::<_, Option<String>>(12)?.and_then(|x| serde_json::from_str::<Value>(&x).ok()) }))
     })?;
     Ok(l.collect::<Result<_, _>>()?)
 }
@@ -236,7 +269,22 @@ async fn tec_lista(State(p): E, h: HeaderMap) -> R {
     let c = p.banco.lock().unwrap();
     let q = quem(&c, token_tec(&h), false)?;
     c.execute("UPDATE usuarios SET visto=?1 WHERE id=?2", params![agora(), q.id])?;
-    ok(json!({ "nome": q.nome, "usuario": q.usuario, "agora": agora(), "empresas": empresas(&c)?, "computadores": computadores(&c, false)? }))
+    let pode = pode(&c, q.id)?;
+    ok(json!({ "nome": q.nome, "usuario": q.usuario, "agora": agora(), "pode": { "conectar": pode.conectar, "editar": pode.editar },
+        "empresas": empresas(&c, &pode)?, "computadores": computadores(&c, &pode, false)? }))
+}
+/// Nome e empresa do computador, por quem tem essa permissão e só dentro das empresas que vê.
+async fn tec_computador(State(p): E, h: HeaderMap, b: Bytes) -> R {
+    let v = corpo(&b)?;
+    let c = p.banco.lock().unwrap();
+    let pode = pode(&c, quem(&c, token_tec(&h), false)?.id)?;
+    if !pode.editar { return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite mudar o computador.".into())); }
+    let n = c.execute(
+        "UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3 AND empresa IS NOT NULL AND EXISTS (SELECT 1 FROM empresas WHERE id=?2)
+           AND (?4 OR (empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5) AND ?2 IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5)))",
+        params![texto(&v, "apelido", 80), v["empresa"].as_i64(), texto(&v, "id", 24), pode.todas, pode.perfil])?;
+    if n == 0 { return erro("Esse computador ou essa empresa não está mais na sua lista."); }
+    ok(json!({}))
 }
 async fn tec_sair(State(p): E, h: HeaderMap) -> R {
     p.banco.lock().unwrap().execute("DELETE FROM entradas WHERE token=?1 AND adm=0", [seguranca::resumo(token_tec(&h))])?;
@@ -321,12 +369,17 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             return com_cookie(json!({}), "", 0);
         }
         "tudo" => {
-            let mut b = c.prepare_cached("SELECT id, nome, usuario, adm, ativo, visto FROM usuarios ORDER BY nome COLLATE NOCASE")?;
+            let mut b = c.prepare_cached("SELECT id, nome, usuario, adm, ativo, visto, perfil FROM usuarios ORDER BY nome COLLATE NOCASE")?;
             let usuarios: Vec<Value> = b.query_map([], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?,
-                "usuario": l.get::<_, String>(2)?, "adm": l.get::<_, bool>(3)?, "ativo": l.get::<_, bool>(4)?, "visto": l.get::<_, Option<i64>>(5)? })))?
+                "usuario": l.get::<_, String>(2)?, "adm": l.get::<_, bool>(3)?, "ativo": l.get::<_, bool>(4)?, "visto": l.get::<_, Option<i64>>(5)?,
+                "perfil": l.get::<_, Option<i64>>(6)? })))?.collect::<Result<_, _>>()?;
+            let mut b = c.prepare_cached(
+                "SELECT id, nome, conectar, editar, todas, (SELECT json_group_array(empresa) FROM perfil_empresas WHERE perfil=perfis.id) FROM perfis ORDER BY nome COLLATE NOCASE")?;
+            let perfis: Vec<Value> = b.query_map([], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?, "conectar": l.get::<_, bool>(2)?,
+                "editar": l.get::<_, bool>(3)?, "todas": l.get::<_, bool>(4)?, "empresas": serde_json::from_str::<Value>(&l.get::<_, String>(5)?).unwrap_or_default() })))?
                 .collect::<Result<_, _>>()?;
             return ok(json!({ "eu": eu.id, "nome": eu.nome, "agora": agora(), "versao": env!("CARGO_PKG_VERSION"),
-                "empresas": empresas(&c)?, "computadores": computadores(&c, true)?, "usuarios": usuarios }));
+                "empresas": empresas(&c, &TUDO)?, "computadores": computadores(&c, &TUDO, true)?, "usuarios": usuarios, "perfis": perfis }));
         }
         "historico" => {
             let mut b = c.prepare_cached(
@@ -362,6 +415,36 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
         }
         "computador-apagar" => { c.execute("DELETE FROM computadores WHERE id=?1", [texto(v, "id", 24)])?; }
         "encerrar" => { c.execute("UPDATE computadores SET encerrar=1 WHERE id=?1", [texto(v, "id", 24)])?; }
+        "perfil" => {
+            let nome = texto(v, "nome", 40);
+            if nome.is_empty() { return erro("Escreva o nome do perfil."); }
+            let (conectar, editar, todas) = (v["conectar"] == true, v["editar"] == true, v["todas"] == true);
+            let marcadas: Vec<i64> = v["empresas"].as_array().map(|l| l.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+            if !todas && marcadas.is_empty() { return erro("Marque pelo menos uma empresa, ou \"Ver todas as empresas\"."); }
+            // Se algo falhar no meio, nada muda.
+            let x = c.unchecked_transaction()?;
+            let aviso = |e| repetido(e, "Já existe um perfil com esse nome.");
+            let id = match numero("id") {
+                Some(id) => {
+                    if x.execute("UPDATE perfis SET nome=?1, conectar=?2, editar=?3, todas=?4 WHERE id=?5", params![nome, conectar, editar, todas, id]).map_err(aviso)? == 0 {
+                        return erro("Esse perfil não existe mais.");
+                    }
+                    id
+                }
+                None => {
+                    x.execute("INSERT INTO perfis (nome, conectar, editar, todas) VALUES (?1,?2,?3,?4)", params![nome, conectar, editar, todas]).map_err(aviso)?;
+                    x.last_insert_rowid()
+                }
+            };
+            x.execute("DELETE FROM perfil_empresas WHERE perfil=?1", [id])?;
+            if !todas {
+                for e in marcadas { x.execute("INSERT OR IGNORE INTO perfil_empresas SELECT ?1, id FROM empresas WHERE id=?2", params![id, e])?; }
+            }
+            x.commit()?;
+        }
+        "perfil-apagar" => {
+            c.execute("DELETE FROM perfis WHERE id=?1", [numero("id")]).map_err(|e| repetido(e, "Há técnicos com esse perfil. Troque o perfil deles antes."))?;
+        }
         "usuario" => {
             let (nome, usuario, senha) = (texto(v, "nome", 60), texto(v, "usuario", 60), v["senha"].as_str().unwrap_or(""));
             if nome.is_empty() || usuario.is_empty() { return erro("Preencha o nome e o usuário."); }
@@ -371,10 +454,14 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
                 Some(seguranca::embaralhar(senha).ok_or(Erro(StatusCode::INTERNAL_SERVER_ERROR, "Tente de novo.".into()))?)
             };
             let aviso = |e| repetido(e, "Já existe esse usuário.");
+            let perfil = numero("perfil");
+            if c.query_row("SELECT 1 FROM perfis WHERE id=?1", [perfil], |_| Ok(())).optional()?.is_none() && numero("id") != Some(eu.id) {
+                return erro("Escolha o perfil do técnico.");
+            }
             match numero("id") {
                 Some(id) => {
                     if id == eu.id && !ativo { return erro("Você não pode desativar o seu próprio usuário."); }
-                    let n = c.execute("UPDATE usuarios SET nome=?1, usuario=?2, ativo=?3, senha=coalesce(?4, senha) WHERE id=?5", params![nome, usuario, ativo, s, id]).map_err(aviso)?;
+                    let n = c.execute("UPDATE usuarios SET nome=?1, usuario=?2, ativo=?3, senha=coalesce(?4, senha), perfil=iif(adm, NULL, ?6) WHERE id=?5", params![nome, usuario, ativo, s, id, perfil]).map_err(aviso)?;
                     if n == 0 { return erro("Esse técnico não existe mais."); }
                     // Senha nova ou acesso desativado: quem estava dentro precisa entrar de novo.
                     if s.is_some() || !ativo {
@@ -383,7 +470,7 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
                 }
                 None => {
                     let Some(s) = s else { return erro("Crie uma senha para o técnico.") };
-                    c.execute("INSERT INTO usuarios (nome, usuario, senha) VALUES (?1,?2,?3)", params![nome, usuario, s]).map_err(aviso)?;
+                    c.execute("INSERT INTO usuarios (nome, usuario, senha, perfil) VALUES (?1,?2,?3,?4)", params![nome, usuario, s, perfil]).map_err(aviso)?;
                 }
             }
         }
@@ -449,6 +536,7 @@ fn rotas(p: Arc<Painel>) -> Router {
         .route("/api/audit/{tipo}", post(conexao))
         .route("/tec/entrar", post(tec_entrar))
         .route("/tec/lista", get(tec_lista))
+        .route("/tec/computador", post(tec_computador))
         .route("/tec/sair", post(tec_sair))
         .route("/adm/{acao}", post(adm))
         .layer(DefaultBodyLimit::max(64 * 1024))

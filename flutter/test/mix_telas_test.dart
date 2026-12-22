@@ -28,6 +28,7 @@ Future<void> _letras() async {
 final _acoesTecnico = AcoesTecnico(
     conectar: (_, {arquivos = false}) {},
     favoritar: (_) {},
+    editar: (_) {},
     guardarAbas: (_) {},
     entrar: () {},
     sair: () {},
@@ -44,13 +45,37 @@ final _acoesCliente = AcoesCliente(
     configurar: () {},
     permitir: (_, __) {});
 
+const _medidas = {
+  'cpu': {'modelo': 'Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz', 'nucleos': 6, 'logicos': 12, 'uso': 37},
+  'memoria': {
+    'total': 17179869184,
+    'usada': 10093173145,
+    'pentes': [
+      {'modelo': 'Kingston KF426C16BB/8', 'tipo': 'DDR4', 'tamanho': 8589934592, 'mhz': 2666},
+      {'modelo': '', 'tipo': '', 'tamanho': 8589934592, 'mhz': null},
+    ]
+  },
+  'discos': [
+    {
+      'modelo': 'KINGSTON SA400S37240G',
+      'tipo': 'SSD',
+      'tamanho': 240057409536,
+      'volumes': [
+        {'letra': 'C', 'total': 238370684928, 'livre': 15032385536}
+      ]
+    },
+    {'modelo': 'ST2000DM008', 'tipo': 'HD', 'tamanho': 2000398934016, 'volumes': []},
+  ],
+};
 const _pcs = [
-  Pc(id: '402881910', nome: 'Servidor', ip: '10.20.0.14', sistema: 'Windows Server 2022', usuario: 'admin', empresa: 1, empresaNome: 'Clínica Modelo', visto: 4, estado: Estado.sessao, tecnico: 'Lucas Mendes'),
+  Pc(id: '402881910', nome: 'Servidor', ip: '10.20.0.14', sistema: 'Windows Server 2022', usuario: 'admin', empresa: 1, empresaNome: 'Clínica Modelo', visto: 4, estado: Estado.sessao, tecnico: 'Lucas Mendes', desempenho: _medidas),
   Pc(id: '849210394', nome: 'Financeiro 04', ip: '192.168.10.42', sistema: 'Windows 11 Pro', usuario: 'financeiro', empresa: 1, empresaNome: 'Clínica Modelo', visto: 9, estado: Estado.online),
   Pc(id: '512904118', nome: 'Caixa 08 com um nome bem comprido para testar', ip: '172.16.4.88', sistema: 'Windows 10 IoT', empresa: 2, empresaNome: 'Padaria Exemplo', visto: 12, estado: Estado.online),
   Pc(id: '219775003', nome: 'Estação RH-03', ip: '192.168.10.77', empresa: 3, empresaNome: 'Mercado Teste', visto: 7300, estado: Estado.offline),
   Pc(id: '700100200', nome: 'Recepção', empresa: 2, empresaNome: 'Padaria Exemplo'),
 ];
+const _consulta = DadosTecnico(
+    tecnico: 'Bia Teste', podeConectar: false, podeEditar: true, empresas: [Empresa(1, 'Clínica Modelo')], pcs: _pcs, latencia: 11);
 const _cheio = DadosTecnico(
     tecnico: 'Lucas Mendes',
     empresas: [Empresa(1, 'Clínica Modelo', 'Contato: recepção'), Empresa(3, 'Mercado Teste'), Empresa(2, 'Padaria Exemplo')],
@@ -67,6 +92,8 @@ void main() {
   final fotos = <String, (Size, Widget)>{
     'tecnico': (const Size(1320, 792), TelaTecnico(dados: _cheio, acoes: _acoesTecnico)),
     'tecnico-aba': (const Size(1320, 792), TelaTecnico(dados: _cheio, acoes: _acoesTecnico, abas: const [1, 2])),
+    'tecnico-desempenho': (const Size(1320, 1100), TelaTecnico(dados: _cheio, acoes: _acoesTecnico, abas: const [1])),
+    'tecnico-consulta': (const Size(1320, 792), TelaTecnico(dados: _consulta, acoes: _acoesTecnico, abas: const [1])),
     'tecnico-estreito': (const Size(960, 700), TelaTecnico(dados: _cheio, acoes: _acoesTecnico)),
     'tecnico-minimo': (const Size(640, 480), TelaTecnico(dados: _cheio, acoes: _acoesTecnico)),
     'tecnico-sem-entrar': (
@@ -95,7 +122,23 @@ void main() {
       addTearDown(t.view.reset);
       await t.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, home: f.value.$2));
       await t.runAsync(() => precacheImage(const AssetImage('assets/mix/logo.png'), t.element(find.byType(Marca).first)));
-      if (f.key == 'tecnico-aba') await t.tap(find.text('Clínica Modelo').first);
+      if (['tecnico-aba', 'tecnico-desempenho', 'tecnico-consulta'].contains(f.key)) await t.tap(find.text('Clínica Modelo').first);
+      if (f.key == 'tecnico-desempenho') {
+        await t.pumpAndSettle();
+        await t.tap(find.text('Desempenho'));
+        await t.pumpAndSettle();
+        expect(find.text('94%'), findsOneWidget);
+        expect(find.text('59%'), findsOneWidget);
+        expect(find.text('Kingston KF426C16BB/8'), findsNothing); // vem junto do tamanho
+        expect(find.textContaining('Kingston KF426C16BB/8'), findsOneWidget);
+      }
+      if (f.key == 'tecnico-consulta') {
+        await t.pumpAndSettle();
+        for (final x in ['Conectar', 'Conectar agora', 'Enviar arquivos', 'Conectar pelo ID']) {
+          expect(find.text(x), findsNothing);
+        }
+        expect(find.byTooltip('Mudar nome e empresa'), findsOneWidget);
+      }
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       if (autoUpdateGoldenFiles || File('test/fotos/${f.key}.png').existsSync()) {
@@ -112,6 +155,7 @@ void main() {
     final acoes = AcoesTecnico(
         conectar: (_, {arquivos = false}) {},
         favoritar: (_) {},
+        editar: (_) {},
         guardarAbas: (l) => guardadas.add([...l]),
         entrar: () {},
         sair: () {},
@@ -175,6 +219,7 @@ void main() {
     final acoes = AcoesTecnico(
         conectar: (_, {arquivos = false}) {},
         favoritar: (_) {},
+        editar: (_) {},
         guardarAbas: (l) => guardadas.add([...l]),
         entrar: () {},
         sair: () {},

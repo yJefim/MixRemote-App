@@ -9,7 +9,7 @@ const nomePc = (c) => c.apelido || c.nome || idBonito(c.id);
 
 let d = null; // dados do servidor
 let pagina = "geral", aba = null; // aba: empresa aberta em #empresas/12
-let busca = "", filtro = "todos", escolhido = null, historico = null;
+let busca = "", filtro = "todos", escolhido = null, historico = null, parte = "resumo";
 let abas = [];
 try { abas = JSON.parse(localStorage.getItem("abas")) ?? []; } catch {}
 function lerEndereco() {
@@ -80,7 +80,7 @@ const campo = (nome, titulo, valor = "", extra = "", ajuda = "") => `
   </label>`;
 
 // ------------------------------------------------------------ estrutura
-const MENU = [["geral", "Visão geral", ic("dashboard")], ["empresas", "Empresas", ic("domain")], ["tecnicos", "Técnicos", ic("support_agent")], ["historico", "Histórico", ic("history")]];
+const MENU = [["geral", "Visão geral", ic("dashboard")], ["empresas", "Empresas", ic("domain")], ["tecnicos", "Técnicos", ic("support_agent")], ["perfis", "Perfis", ic("badge")], ["historico", "Histórico", ic("history")]];
 
 function moldura() {
   $("#raiz").innerHTML = `
@@ -121,7 +121,7 @@ function desenhar() {
   if (aba && !abas.includes(aba)) { aba = null; history.replaceState(null, "", "#empresas"); }
   trocar($("#menu"), `<span class="px-md py-xs rotulo hidden lg:block">Controle central</span>` + MENU.map(([k, nome, icone]) => `
     <a href="#${k}" ${k === pagina ? 'aria-current="page"' : ""} class="flex items-center gap-md px-md py-sm rounded text-label-lg whitespace-nowrap ${k === pagina ? "bg-surface-container text-primary border border-outline-variant" : "border border-transparent text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"}">${icone}<span>${nome}</span></a>`).join(""));
-  trocar($("#miolo"), ({ geral, empresas, tecnicos, historico: telaHistorico })[pagina]());
+  trocar($("#miolo"), ({ geral, empresas, tecnicos, perfis, historico: telaHistorico })[pagina]());
 }
 /** Só mexe na página quando o conteúdo muda, e mantém o foco e a rolagem de quem está usando. */
 function trocar(alvo, html) {
@@ -199,17 +199,43 @@ function listaPcs(todos, nada) {
 function inspetor(c) {
   if (!c) return "";
   const caixa = (nome, valor, larga) => `<div class="${larga ? "col-span-2" : ""} bg-surface-container-low rounded p-md flex flex-col gap-xs min-w-0"><dt class="rotulo">${nome}</dt><dd class="${larga ? "text-body-md" : "font-mono text-mono-md"} break-words">${esc(valor || "—")}</dd></div>`;
+  const aba = (k, nome) => `<button type="button" id="parte-${k}" data-acao="parte" data-id="${k}" aria-pressed="${parte === k}" class="flex-1 py-sm border-b-2 text-label-lg ${parte === k ? "border-primary text-primary" : "border-transparent text-on-surface-variant hover:text-on-surface"}">${nome}</button>`;
   return `<aside id="detalhe" aria-label="Computador escolhido" class="xl:col-span-4 xl:sticky xl:top-20 scroll-mt-20 cartao p-xl flex flex-col gap-lg min-w-0">
     <header class="flex items-start justify-between gap-md pb-md border-b border-outline-variant"><div class="flex flex-col gap-xs min-w-0">
       <span class="rotulo !text-primary">Dispositivo</span><h2 class="font-headline text-headline-md break-words">${esc(nomePc(c))}</h2><span class="text-body-sm text-on-surface-variant">${esc(c.sistema.replace(/^[^/]* \/ /, "") || "Ainda não enviou os dados")}</span></div><span class="text-primary flex">${ic("dns")}</span></header>
-    <dl class="grid grid-cols-2 gap-md">${caixa("Endereço IP", c.ip)}${caixa("Último sinal", quando(c.visto))}${caixa("Empresa", empresaDe(c)?.nome ?? "Sem empresa", 1)}
+    <div class="flex -mt-md border-b border-outline-variant">${aba("resumo", "Resumo")}${aba("desempenho", "Desempenho")}</div>
+    ${parte === "desempenho" ? desempenho(c) : `<dl class="grid grid-cols-2 gap-md">${caixa("Endereço IP", c.ip)}${caixa("Último sinal", quando(c.visto))}${caixa("Empresa", empresaDe(c)?.nome ?? "Sem empresa", 1)}
       ${caixa("Nome no Windows", [c.nome, c.usuario].filter(Boolean).join(" · "), 1)}${caixa("Memória", c.memoria)}${caixa("Programa", c.versao)}
-      ${c.tecnico !== null ? caixa("Técnico conectado", c.tecnico || "Sem identificação", 1) : ""}</dl>
+      ${c.tecnico !== null ? caixa("Técnico conectado", c.tecnico || "Sem identificação", 1) : ""}</dl>`}
     <footer class="flex flex-col gap-sm pt-md border-t border-outline-variant">
       <button type="button" data-acao="editar-computador" data-id="${esc(c.id)}" class="bt-1">${ic("edit")}Nome e empresa</button>
       ${c.tecnico !== null ? `<button type="button" data-acao="encerrar" data-id="${esc(c.id)}" class="bt-x">Encerrar sessão ativa</button>` : ""}
       <button type="button" data-acao="apagar-computador" data-id="${esc(c.id)}" class="bt-2">Remover do painel</button>
     </footer></aside>`;
+}
+
+const giga = (b) => (b >= 1024 ** 4 ? `${(b / 1024 ** 4).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} TB` : `${Math.round(b / 1024 ** 3)} GB`);
+/** Uma medida: nome, modelo, barra de uso e números. */
+function medida(nome, modelo, uso, texto) {
+  const cheio = uso >= 90;
+  return `<div class="flex flex-col gap-xs"><div class="flex justify-between gap-md text-body-md"><span>${nome}</span><span class="font-mono text-mono-md ${cheio ? "text-error" : ""}">${uso === null ? "—" : `${uso}%`}</span></div>
+    <svg viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true" class="w-full h-2 rounded bg-surface-container-high"><rect width="${uso ?? 0}" height="4" class="${cheio ? "fill-error" : "fill-primary"}"/></svg>
+    <span class="text-body-sm text-on-surface-variant">${[modelo, texto].filter(Boolean).join(" · ")}</span></div>`;
+}
+function desempenho(c) {
+  const p = c.desempenho;
+  if (!p) return texto(c.ligado ? "Este computador ainda não envia o desempenho. Atualize o MixRemote Cliente dele." : "Os dados aparecem quando o computador estiver ligado, com o MixRemote Cliente atualizado.");
+  const bloco = (titulo, corpo) => `<section class="bg-surface-container-low rounded p-md flex flex-col gap-md min-w-0 break-words"><h3 class="rotulo">${titulo}</h3>${corpo}</section>`;
+  const parte = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) : null);
+  const { cpu, memoria: m, discos } = p;
+  return `<div class="flex flex-col gap-md">
+    ${c.ligado ? "" : `<p class="text-body-sm text-warning">Computador desligado. Estes dados são de ${quando(p.em)}.</p>`}
+    ${bloco("Processador", medida("Em uso", "", cpu.uso, `${esc(cpu.modelo || "Modelo não informado")} · ${plural(cpu.nucleos ?? 0, "núcleo", "núcleos")}, ${cpu.logicos ?? 0} lógicos`))}
+    ${bloco("Memória RAM", medida("Em uso", "", parte(m.usada, m.total), `${giga(m.usada)} de ${giga(m.total)}`)
+      + `<ul class="text-body-sm text-on-surface-variant flex flex-col gap-xs">${m.pentes.map((x) => `<li>${[giga(x.tamanho), esc(x.tipo), x.mhz ? `${x.mhz} MHz` : "", esc(x.modelo || "modelo não informado")].filter(Boolean).join(" · ")}</li>`).join("") || "<li>Modelo não informado</li>"}</ul>`)}
+    ${bloco(`Discos (${discos.length})`, discos.map((x) => `<div class="flex flex-col gap-sm"><span class="text-title-sm">${esc(x.modelo || "Modelo não informado")}</span><span class="text-body-sm text-on-surface-variant">${[esc(x.tipo), giga(x.tamanho)].filter(Boolean).join(" · ")}</span>
+      ${x.volumes.map((v) => medida(`Unidade ${esc(v.letra)}:`, "", parte(v.total - v.livre, v.total), `${giga(v.livre)} livres de ${giga(v.total)}`)).join("") || '<span class="text-body-sm text-on-surface-variant">Sem unidade no Windows</span>'}</div>`).join('<hr class="border-outline-variant">') || texto("Nenhum disco informado."))}
+  </div>`;
 }
 
 // ------------------------------------------------------------ outras telas
@@ -248,10 +274,23 @@ function empresas() {
 }
 function tecnicos() {
   const lista = d.usuarios.filter((u) => casa(u.nome, u.usuario));
-  return topo("Técnicos", "Quem está aqui entra no MixRemote Técnico e vê as empresas.", `<button type="button" data-acao="novo-tecnico" class="bt-1">${ic("add_circle")}Novo técnico</button>`) + tabela(["Nome", "Acesso", "Última atividade", "Ação"], lista.map((u) => `
-    <tr><td class="px-md py-md">${duas(esc(u.nome), esc(u.usuario))}</td><td class="px-md py-md">${u.adm ? '<span class="selo selo-az">Administrador</span>' : u.ativo ? '<span class="selo selo-ok">Técnico</span>' : '<span class="selo selo-no">Desativado</span>'}</td><td class="px-md py-md font-mono text-mono-md">${quando(u.visto)}</td>
+  return topo("Técnicos", "Quem está aqui entra no MixRemote Técnico. O perfil define o que cada um vê e pode fazer.", `<button type="button" data-acao="novo-tecnico" class="bt-1">${ic("add_circle")}Novo técnico</button>`) + tabela(["Nome", "Acesso", "Última atividade", "Ação"], lista.map((u) => `
+    <tr><td class="px-md py-md">${duas(esc(u.nome), esc(u.usuario))}</td><td class="px-md py-md">${u.adm ? '<span class="selo selo-az">Administrador</span>' : u.ativo ? `<span class="selo selo-ok">${esc(perfilDe(u)?.nome ?? "Sem perfil")}</span>` : '<span class="selo selo-no">Desativado</span>'}</td><td class="px-md py-md font-mono text-mono-md">${quando(u.visto)}</td>
       <td class="px-md py-md text-right whitespace-nowrap"><button type="button" id="et-${u.id}" data-acao="editar-tecnico" data-id="${u.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
       ${u.id === d.eu ? "" : `<button type="button" data-acao="apagar-tecnico" data-id="${u.id}" class="bt-p text-error hover:bg-error-container">Apagar</button>`}</td></tr>`));
+}
+const perfilDe = (u) => d.perfis.find((p) => p.id === u.perfil);
+function perfis() {
+  const lista = d.perfis.filter((p) => casa(p.nome));
+  const pode = (sim, nome) => `<li class="flex items-center gap-sm ${sim ? "" : "text-on-surface-variant"}"><span class="flex ${sim ? "text-success" : ""}">${sim ? ic("check") : ic("close")}</span>${nome}${sim ? "" : '<span class="sr-only"> (não)</span>'}</li>`;
+  const botao = `<button type="button" data-acao="novo-perfil" class="bt-1">${ic("add_circle")}Novo perfil</button>`;
+  return topo("Perfis de acesso", "O que cada grupo de técnicos vê e pode fazer. A mudança vale na hora.", botao) + (lista.length ? `
+    <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-lg">${lista.map((p) => { const n = d.usuarios.filter((u) => u.perfil === p.id).length; return `
+      <article class="cartao p-lg flex flex-col gap-md min-w-0"><header class="flex flex-col"><h2 class="text-title-md break-words">${esc(p.nome)}</h2><span class="text-body-sm text-on-surface-variant">${n ? plural(n, "técnico", "técnicos") : "Nenhum técnico"}</span></header>
+        <ul class="flex flex-col gap-xs text-body-md">${pode(true, "Ver computadores e desempenho")}${pode(p.conectar, "Conectar e enviar arquivos")}${pode(p.editar, "Mudar nome e empresa")}</ul>
+        <p class="text-body-sm text-on-surface-variant break-words">${p.todas ? "Todas as empresas" : esc(d.empresas.filter((e) => p.empresas.includes(e.id)).map((e) => e.nome).join(", ")) || "Nenhuma empresa"}</p>
+        <footer class="mt-auto flex justify-end gap-sm"><button type="button" id="ep-${p.id}" data-acao="editar-perfil" data-id="${p.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
+          <button type="button" data-acao="apagar-perfil" data-id="${p.id}" class="bt-p text-error hover:bg-error-container">Apagar</button></footer></article>`; }).join("")}</section>` : vazio("Nenhum perfil encontrado.", d.perfis.length ? "" : botao));
 }
 const TIPOS = ["Tela", "Arquivos", "Túnel", "Câmera", "Terminal"];
 function telaHistorico() {
@@ -291,10 +330,18 @@ function janelaJuntar(e) {
       : texto("Nenhum computador livre agora. Instale o MixRemote Cliente ou informe o ID abaixo."))
     + campo("id", "Ou informe um ID", "", 'inputmode="numeric"', "É o número grande que aparece no MixRemote Cliente."), "juntar", "Adicionar");
 }
+const marca = (nome, valor, sim, titulo, ajuda = "") => `<label class="flex items-start gap-sm text-body-md"><input type="checkbox" name="${nome}" value="${valor}" ${sim ? "checked" : ""} class="mt-[3px] rounded border-outline-variant text-primary focus:ring-primary"><span class="flex flex-col min-w-0 break-words">${titulo}${ajuda ? `<span class="text-body-sm text-on-surface-variant">${ajuda}</span>` : ""}</span></label>`;
+function janelaPerfil(p) {
+  abrir(p ? "Editar perfil" : "Novo perfil", (p ? oculto(p.id) : "") + campo("nome", "Nome do perfil", p?.nome, 'required maxlength="40" autocomplete="off"')
+    + `<fieldset class="flex flex-col gap-sm"><legend class="text-label-lg mb-sm">O que pode fazer</legend>${marca("conectar", 1, p?.conectar ?? true, "Conectar e enviar arquivos", "Sem isso, o técnico só consulta. Quem souber o ID e a senha fixa ainda conecta por fora.")}${marca("editar", 1, p?.editar, "Mudar nome e empresa do computador")}</fieldset>
+    <fieldset class="flex flex-col gap-sm"><legend class="text-label-lg mb-sm">Empresas que vê</legend>${marca("todas", 1, p?.todas ?? true, "Todas as empresas", "Inclui as que forem cadastradas depois.")}
+      ${d.empresas.length ? `<div class="flex flex-col gap-sm border border-outline-variant rounded p-md max-h-48 overflow-y-auto"><span class="text-body-sm text-on-surface-variant">Ou só estas:</span>${d.empresas.map((e) => marca("empresa", e.id, p?.empresas.includes(e.id), esc(e.nome))).join("")}</div>` : ""}</fieldset>`, "perfil", "Salvar");
+}
 function janelaTecnico(u) {
   abrir(u ? "Editar técnico" : "Novo técnico", (u ? oculto(u.id) : "") + campo("nome", "Nome", u?.nome, 'required maxlength="60" autocomplete="off"', "É o nome que o cliente vê durante o atendimento.")
     + campo("usuario", "Usuário", u?.usuario, 'required maxlength="60" autocomplete="off" autocapitalize="none"')
     + campo("senha", u ? "Nova senha (opcional)" : "Senha", "", `type="password" minlength="10" autocomplete="new-password" ${u ? "" : "required"}`, "Pelo menos 10 caracteres.")
+    + (u?.adm ? "" : `<label class="flex flex-col gap-xs text-label-lg">Perfil de acesso<select name="perfil" required class="campo"><option value="">Escolha</option>${d.perfis.map((p) => `<option value="${p.id}" ${p.id === u?.perfil ? "selected" : ""}>${esc(p.nome)}</option>`).join("")}</select><span class="text-body-sm text-on-surface-variant">Os perfis são criados em Perfis.</span></label>`)
     + (u && u.id !== d.eu ? `<label class="flex items-center gap-sm text-body-md"><input type="checkbox" name="ativo" ${u.ativo ? "checked" : ""} class="rounded border-outline-variant text-primary focus:ring-primary">Pode entrar no MixRemote Técnico</label>` : '<input type="hidden" name="ativo" value="on">'), "usuario", "Salvar");
 }
 
@@ -307,6 +354,9 @@ const ACOES = {
     escolhido = id; desenhar();
     if (innerWidth < 1280) $("#detalhe").scrollIntoView({ block: "nearest" }); // tela estreita: o detalhe fica abaixo da lista
   },
+  parte: (id) => { parte = id; desenhar(); },
+  "novo-perfil": () => janelaPerfil(), "editar-perfil": (id) => janelaPerfil(achar(d.perfis, id)),
+  "apagar-perfil": (id) => abrir("Apagar perfil", oculto(id) + texto(`O perfil <strong>${esc(achar(d.perfis, id).nome)}</strong> deixa de existir. Só é possível apagar um perfil sem técnicos.`), "perfil-apagar", "Apagar perfil", 1),
   "nova-empresa": () => janelaEmpresa(), "editar-empresa": (id) => janelaEmpresa(achar(d.empresas, id)),
   juntar: (id) => janelaJuntar(achar(d.empresas, id)),
   "fechar-aba": (id) => {
@@ -337,7 +387,11 @@ document.addEventListener("submit", async (ev) => {
   const botao = $("button:not([type=button])", f), erro = $("[data-erro]", f);
   if (envio.startsWith("computador") || envio === "encerrar") v.id = v.id.replace(/\s/g, ""); else if (v.id && envio !== "juntar") v.id = Number(v.id);
   if (envio === "computador") { v.empresa = v.empresa ? Number(v.empresa) : null; v.novo = v.novo === "1"; }
-  if (envio === "usuario") v.ativo = v.ativo === "on";
+  if (envio === "usuario") { v.ativo = v.ativo === "on"; v.perfil = v.perfil ? Number(v.perfil) : null; }
+  if (envio === "perfil") {
+    for (const k of ["conectar", "editar", "todas"]) v[k] = k in v;
+    v.empresas = new FormData(f).getAll("empresa").map(Number);
+  }
   botao.disabled = true; erro.hidden = true;
   try {
     if (envio === "juntar") {

@@ -26,10 +26,10 @@ O painel abre em `http://localhost:21114`, no próprio computador. O primeiro ac
 
 O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a mais é configurado.
 
-- `POST /api/heartbeat`: o Cliente avisa a cada 15 segundos que está ligado (a cada 3 durante uma conexão). A resposta pode pedir para encerrar as conexões.
+- `POST /api/heartbeat`: o Cliente avisa a cada 15 segundos que está ligado (a cada 3 durante uma conexão). Leva também o uso de processador, memória e discos; só a última medida é guardada. A resposta pode pedir para encerrar as conexões.
 - `POST /api/sysinfo`: nome do computador, usuário, Windows, memória e versão.
 - `POST /api/audit/conn`: início e fim de cada conexão. Registra, por computador, até 20 conexões abertas ao mesmo tempo e 500 por dia (50 enquanto não tiver empresa).
-- `/tec/entrar`, `/tec/lista`, `/tec/sair`: usados pelo MixRemote Técnico.
+- `/tec/entrar`, `/tec/lista`, `/tec/computador`, `/tec/sair`: usados pelo MixRemote Técnico.
 - `/adm/*`: usados pela página do painel. Respondem só a este computador.
 
 ## Segurança
@@ -38,6 +38,7 @@ O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a m
 - Cinco erros de senha bloqueiam por 15 minutos. O painel confere no máximo duas senhas ao mesmo tempo.
 - O primeiro aviso de um computador fixa o identificador dele: outro programa não assume o lugar.
 - Computador novo fica sem empresa e não aparece para os técnicos até o administrador escolher.
+- Os perfis de acesso são conferidos no servidor a cada pedido. Quem souber o ID e a senha fixa ainda conecta sem o painel, porque a ligação não passa por ele.
 - **Limite atual:** a porta 21114 não usa criptografia. Por isso o firewall só a libera na rede local. Antes de abrir para a internet, é preciso colocar HTTPS.
 - O cadastro fica em `C:\ProgramData\MixRemote Servidor\painel.db`, protegido para administradores. Ele não vai para o GitHub.
 

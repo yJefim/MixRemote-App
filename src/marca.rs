@@ -1,4 +1,4 @@
-//! Marca e configuração fixa do MixRemote. É a única diferença de comportamento em relação ao RustDesk.
+//! Marca e configuração fixa do MixRemote. Aqui fica a diferença de comportamento em relação ao RustDesk.
 //! Chamado no começo de `load_custom_client`, antes de qualquer leitura de configuração.
 use base::config::keys;
 use hbb_common::config::{keys::OPTION_DIRECT_SERVER, APP_NAME, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS, HARD_SETTINGS, OVERWRITE_SETTINGS};
@@ -42,4 +42,27 @@ pub fn configurar() {
     for k in [keys::OPTION_ENABLE_RECORD_SESSION, keys::OPTION_ALLOW_AUTO_RECORD_INCOMING, "allow-hide-cm"] {
         fixos.insert(k.to_owned(), "N".to_owned());
     }
+}
+
+/// Processador, memória e discos, para o painel. Vazio no Técnico e quando não há medida nova.
+/// Mede em outra linha de execução: um disco com defeito não pode atrasar o aviso de que o computador está ligado.
+pub fn desempenho() -> Option<serde_json::Value> {
+    #[cfg(windows)]
+    if VARIANTE == "cliente" {
+        use std::sync::{Mutex, Once};
+        static LIGAR: Once = Once::new();
+        static NOVO: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+        LIGAR.call_once(|| {
+            std::thread::spawn(|| {
+                let mut coletor = desempenho::Coletor::default();
+                loop {
+                    let medida = coletor.coletar();
+                    *NOVO.lock().unwrap() = Some(medida);
+                    std::thread::sleep(std::time::Duration::from_secs(14));
+                }
+            });
+        });
+        return NOVO.lock().unwrap().take();
+    }
+    None
 }

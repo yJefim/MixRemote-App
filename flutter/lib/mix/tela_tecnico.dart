@@ -20,6 +20,9 @@ class Pc {
   final int? visto;
   final Estado estado;
   final String? tecnico;
+
+  /// Processador, memória e discos, como o painel envia. Vazio quando o Cliente ainda não informou.
+  final Map<String, dynamic>? desempenho;
   const Pc(
       {required this.id,
       required this.nome,
@@ -30,7 +33,8 @@ class Pc {
       this.empresaNome = '',
       this.visto,
       this.estado = Estado.aguardando,
-      this.tecnico});
+      this.tecnico,
+      this.desempenho});
 }
 
 class DadosTecnico {
@@ -48,6 +52,9 @@ class DadosTecnico {
   /// Tempo de resposta do servidor em milissegundos. Vazio: não respondeu.
   final int? latencia;
   final bool instalado, atualizar;
+
+  /// Permissões do perfil. Quem confere de verdade é o painel; aqui só some o botão.
+  final bool podeConectar, podeEditar;
   final String versao;
   const DadosTecnico(
       {this.tecnico,
@@ -60,12 +67,15 @@ class DadosTecnico {
       this.latencia,
       this.instalado = true,
       this.atualizar = false,
+      this.podeConectar = true,
+      this.podeEditar = false,
       this.versao = ''});
 }
 
 class AcoesTecnico {
   final void Function(String id, {bool arquivos}) conectar;
   final void Function(String id) favoritar;
+  final void Function(Pc pc) editar;
 
   /// Empresas abertas em abas, para reabrir na próxima vez.
   final void Function(List<int>) guardarAbas;
@@ -73,6 +83,7 @@ class AcoesTecnico {
   const AcoesTecnico(
       {required this.conectar,
       required this.favoritar,
+      required this.editar,
       required this.guardarAbas,
       required this.entrar,
       required this.sair,
@@ -95,6 +106,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
   /// 'todos', 'recentes', 'favoritos' ou a empresa aberta, como 'e12'.
   String menu = 'todos', fixo = 'todos', filtro = 'todos', busca = '';
   String? escolhido;
+  bool desempenho = false;
   late final List<int> abas = [...widget.abas];
   final _rolagem = ScrollController();
   final _chaves = <String, GlobalKey>{};
@@ -210,7 +222,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                         onChanged: (v) => setState(() => busca = v),
                         onSubmitted: (v) {
                           final id = v.replaceAll(' ', '');
-                          if (RegExp(r'^\d{7,}$').hasMatch(id)) a.conectar(id);
+                          if (d.podeConectar && RegExp(r'^\d{7,}$').hasMatch(id)) a.conectar(id);
                         },
                         decoration: campo(
                             largura >= 1000 ? 'Buscar máquina, empresa, IP ou ID...' : 'Buscar...',
@@ -478,7 +490,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
           Text(texto, maxLines: 2, overflow: TextOverflow.ellipsis, style: Mix.corpo(14, cor: Mix.suave)),
         ])),
         const SizedBox(width: 16),
-        Botao('Conectar pelo ID', icone: Icons.add_circle_outline, aoClicar: a.porId),
+        if (d.podeConectar) Botao('Conectar pelo ID', icone: Icons.add_circle_outline, aoClicar: a.porId),
       ]),
       const SizedBox(height: 24),
       if (d.aviso != null || d.tecnico == null) ...[_faixa(), const SizedBox(height: 24)],
@@ -642,7 +654,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                   child: InkWell(
                       hoverColor: Mix.baixa,
                       onTap: () => setState(() => escolhido = p.id),
-                      onDoubleTap: () => a.conectar(p.id),
+                      onDoubleTap: d.podeConectar ? () => a.conectar(p.id) : null,
                       child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
                           child: linha([
@@ -665,7 +677,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                             _selo(p),
                             Text(_quando(p.visto), maxLines: 1, style: Mix.mono(13)),
                             Row(mainAxisSize: MainAxisSize.min, children: [
-                              if (!largo)
+                              if (!largo && d.podeConectar)
                                 InkWell(
                                     onTap: () => a.conectar(p.id, arquivos: true),
                                     child: const Tooltip(
@@ -674,7 +686,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                                             padding: EdgeInsets.all(5),
                                             child: Icon(Icons.folder_copy_outlined, size: 18, color: Mix.primaria)))),
                               if (!largo) const SizedBox(width: 4),
-                              Botao(p.estado == Estado.offline ? 'Tentar' : 'Conectar',
+                              if (d.podeConectar) Botao(p.estado == Estado.offline ? 'Tentar' : 'Conectar',
                                   pequeno: true,
                                   tipo: p.estado == Estado.offline ? TipoBotao.secundario : TipoBotao.primario,
                                   aoClicar: () => a.conectar(p.id)),
@@ -710,11 +722,24 @@ class _TelaTecnicoState extends State<TelaTecnico> {
               Text(p.sistema.isEmpty ? 'ID ${idBonito(p.id)}' : p.sistema,
                   maxLines: 2, overflow: TextOverflow.ellipsis, style: Mix.corpo(12, cor: Mix.suave)),
             ])),
+            if (d.podeEditar && p.empresa != null) ...[
+              BotaoIcone(Icons.edit_outlined, 'Mudar nome e empresa', aoClicar: () => a.editar(p)),
+              const SizedBox(width: 8),
+            ],
             BotaoIcone(favorito ? Icons.star : Icons.star_outline,
                 favorito ? 'Tirar dos favoritos' : 'Marcar como favorito',
                 cor: favorito ? Mix.alerta : Mix.primaria, aoClicar: () => a.favoritar(p.id)),
           ]),
-          const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: Divider(height: 1, color: Mix.linha)),
+          const SizedBox(height: 12),
+          if (p.empresa != null)
+            Row(children: [
+              _parte('Resumo', !desempenho, () => setState(() => desempenho = false)),
+              _parte('Desempenho', desempenho, () => setState(() => desempenho = true)),
+            ])
+          else
+            const Divider(height: 1, color: Mix.linha),
+          const SizedBox(height: 16),
+          if (desempenho && p.empresa != null) _desempenho(p) else ...[
           Row(children: [
             Expanded(child: caixa('ID', idBonito(p.id), mono: true)),
             const SizedBox(width: 12),
@@ -725,6 +750,8 @@ class _TelaTecnicoState extends State<TelaTecnico> {
           const SizedBox(height: 12),
           caixa(p.estado == Estado.sessao ? 'Técnico conectado' : 'Usuário do Windows',
               p.estado == Estado.sessao ? (p.tecnico ?? 'Sem identificação') : p.usuario),
+          ],
+          if (d.podeConectar) ...[
           const Padding(padding: EdgeInsets.symmetric(vertical: 16), child: Divider(height: 1, color: Mix.linha)),
           Botao('Conectar agora', icone: Icons.cast_connected, aoClicar: () => a.conectar(p.id)),
           const SizedBox(height: 8),
@@ -732,6 +759,94 @@ class _TelaTecnicoState extends State<TelaTecnico> {
               icone: Icons.folder_copy_outlined,
               tipo: TipoBotao.secundario,
               aoClicar: () => a.conectar(p.id, arquivos: true)),
+          ],
         ]));
+  }
+
+  Widget _parte(String nome, bool ativa, VoidCallback abrir) => Expanded(
+      child: InkWell(
+          onTap: abrir,
+          child: Container(
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: ativa ? Mix.primaria : Mix.linha, width: ativa ? 2 : 1))),
+              child: Text(nome,
+                  style: Mix.corpo(14, cor: ativa ? Mix.primaria : Mix.suave, peso: FontWeight.w500)))));
+
+  Widget _desempenho(Pc p) {
+    final x = p.desempenho;
+    if (x == null) {
+      return Text(
+          p.estado == Estado.online || p.estado == Estado.sessao
+              ? 'Este computador ainda não envia o desempenho. Atualize o MixRemote Cliente dele.'
+              : 'Os dados aparecem quando o computador estiver ligado, com o MixRemote Cliente atualizado.',
+          style: Mix.corpo(14, cor: Mix.suave));
+    }
+    int n(dynamic v) => v is int ? v : 0;
+    String giga(dynamic v) {
+      final g = n(v) / (1 << 30);
+      return g >= 1024 ? '${(g / 1024).toStringAsFixed(1).replaceAll('.', ',')} TB' : '${g.round()} GB';
+    }
+
+    String juntar(List<String> l) => l.where((s) => s.isNotEmpty).join(' · ');
+    String modelo(dynamic v) => '${v ?? ''}'.isEmpty ? 'Modelo não informado' : '$v';
+    Widget linha(String t) => Text(t, style: Mix.corpo(12, cor: Mix.suave));
+    Widget medida(String nome, int? uso, String texto) {
+      final cor = (uso ?? 0) >= 90 ? Mix.erro : Mix.primaria;
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text(nome, style: Mix.corpo(14))),
+          Text(uso == null ? '—' : '$uso%', style: Mix.mono(13, cor: (uso ?? 0) >= 90 ? Mix.erro : Mix.texto)),
+        ]),
+        const SizedBox(height: 4),
+        ExcludeSemantics(
+            child: LinearProgressIndicator(
+                value: (uso ?? 0) / 100,
+                minHeight: 8,
+                color: cor,
+                backgroundColor: Mix.linha,
+                borderRadius: BorderRadius.circular(4))),
+        const SizedBox(height: 4),
+        linha(texto),
+      ]);
+    }
+
+    int? parte(dynamic a, dynamic b) => n(b) == 0 ? null : (n(a) * 100 / n(b)).round().clamp(0, 100);
+    Widget bloco(String titulo, List<Widget> filhos) => Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: Mix.baixa, borderRadius: BorderRadius.circular(6)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Rotulo(titulo),
+          for (final f in filhos) Padding(padding: const EdgeInsets.only(top: 8), child: f),
+        ]));
+    final Map cpu = x['cpu'] ?? {}, m = x['memoria'] ?? {};
+    final List discos = x['discos'] ?? [], pentes = m['pentes'] ?? [];
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (p.estado != Estado.online && p.estado != Estado.sessao)
+        Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text('Computador desligado ou sem contato. Estes são os últimos dados recebidos.',
+                style: Mix.corpo(12, cor: Mix.alerta))),
+      bloco('Processador', [
+        medida('Em uso', cpu['uso'], '${modelo(cpu['modelo'])} · ${n(cpu['nucleos'])} núcleos, ${n(cpu['logicos'])} lógicos'),
+      ]),
+      bloco('Memória RAM', [
+        medida('Em uso', parte(m['usada'], m['total']), '${giga(m['usada'])} de ${giga(m['total'])}'),
+        if (pentes.isEmpty) linha('Modelo não informado'),
+        for (final Map q in pentes)
+          linha(juntar([giga(q['tamanho']), '${q['tipo'] ?? ''}', n(q['mhz']) > 0 ? '${q['mhz']} MHz' : '', modelo(q['modelo'])])),
+      ]),
+      bloco('Discos (${discos.length})', [
+        for (final Map q in discos) ...[
+          Text(modelo(q['modelo']), style: Mix.corpo(14, peso: FontWeight.w600)),
+          linha(juntar(['${q['tipo'] ?? ''}', giga(q['tamanho'])])),
+          for (final Map v in (q['volumes'] ?? []) as List)
+            medida('Unidade ${v['letra']}:', parte(n(v['total']) - n(v['livre']), v['total']),
+                '${giga(v['livre'])} livres de ${giga(v['total'])}'),
+        ],
+      ]),
+    ]);
   }
 }

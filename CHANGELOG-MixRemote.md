@@ -2,6 +2,12 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.6.0 (22/12/2026)
+
+- **Perfis de acesso:** no painel, cada perfil define quais empresas o técnico vê, se ele conecta e se muda nome e empresa. O servidor confere a cada pedido. Quem já era técnico entra no perfil Técnico, que vê todas as empresas e conecta.
+- **Desempenho:** o detalhe do computador ganha uma aba com modelo e uso do processador, da memória e de cada disco, no painel e no Técnico. Precisa do MixRemote Cliente desta versão.
+- **Técnico:** quem tem permissão muda o nome e a empresa do computador na própria tela.
+
 ## beta 0.5.1 (22/12/2026)
 
 - **Abas:** com muitas empresas, a roda do mouse anda na linha de abas e a aba aberta sempre aparece. Cada técnico tem as suas abas, mesmo no mesmo computador, e cada aba guarda a sua rolagem.

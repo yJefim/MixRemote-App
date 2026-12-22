@@ -251,6 +251,9 @@ async fn start_hbbs_sync_async() {
                 if !conns.is_empty() {
                     v["conns"] = json!(conns);
                 }
+                if let Some(x) = crate::marca::desempenho() {
+                    v["desempenho"] = x;
+                }
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
                 let response = crate::post_request(url, v.to_string(), "").await;

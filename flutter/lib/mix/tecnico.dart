@@ -256,6 +256,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
             empresaNome: nomes[c['empresa']] ?? '',
             visto: c['visto'] == null ? null : (agora - (c['visto'] as int)).clamp(0, 1 << 40),
             tecnico: c['tecnico'],
+            desempenho: c['desempenho'],
             estado: c['visto'] == null
                 ? Estado.aguardando
                 : c['ligado'] != true || _aviso != null
@@ -286,7 +287,24 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
         latencia: _latencia,
         instalado: bind.mainIsInstalled(),
         atualizar: bind.mainIsInstalled() && bind.mainIsInstalledLowerVersion(),
+        podeConectar: p?['pode']?['conectar'] ?? true,
+        podeEditar: p?['pode']?['editar'] ?? false,
         versao: _versao);
+  }
+
+  void _editar(Pc pc) {
+    final empresas = _dados().empresas;
+    abrirJanela<void>(context, 'Nome e empresa', (c) => _Editar(pc, empresas, aoSalvar: (nome, empresa) async {
+          try {
+            await _pedir('computador', corpo: {'id': pc.id, 'apelido': nome, 'empresa': empresa}, token: _codigo);
+            await _buscar();
+            return null;
+          } on _Recusado catch (e) {
+            return e.texto.isEmpty ? 'O painel recusou o pedido.' : e.texto;
+          } catch (_) {
+            return 'O painel não respondeu. Tente de novo.';
+          }
+        }));
   }
 
   /// Cada técnico tem as suas abas, mesmo no mesmo computador.
@@ -303,6 +321,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
       acoes: AcoesTecnico(
           conectar: _conectar,
           favoritar: _favoritar,
+          editar: _editar,
           guardarAbas: (l) => bind.mainSetLocalOption(key: _abas, value: l.join(',')),
           entrar: _entrar,
           sair: _sair,
@@ -370,6 +389,66 @@ class _EntradaState extends State<_Entrada> {
             onSubmitted: (_) => _enviar()),
         const SizedBox(height: 20),
         Botao(_espera ? 'Entrando...' : 'Entrar', aoClicar: _espera ? null : _enviar),
+      ]);
+}
+
+class _Editar extends StatefulWidget {
+  final Pc pc;
+  final List<Empresa> empresas;
+
+  /// Devolve o aviso de erro, ou vazio quando salvou.
+  final Future<String?> Function(String nome, int? empresa) aoSalvar;
+  const _Editar(this.pc, this.empresas, {required this.aoSalvar});
+  @override
+  State<_Editar> createState() => _EditarState();
+}
+
+class _EditarState extends State<_Editar> {
+  late final _nome = TextEditingController(text: widget.pc.nome);
+  late int? _empresa = widget.pc.empresa;
+  String? _erro;
+  bool _espera = false;
+
+  @override
+  void dispose() {
+    _nome.dispose();
+    super.dispose();
+  }
+
+  Future<void> _salvar() async {
+    if (_espera) return;
+    setState(() => _espera = true);
+    final erro = await widget.aoSalvar(_nome.text.trim(), _empresa);
+    if (!mounted) return;
+    if (erro == null) return Navigator.of(context).pop();
+    setState(() {
+      _erro = erro;
+      _espera = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        TextField(
+            controller: _nome,
+            autofocus: true,
+            maxLength: 80,
+            style: Mix.corpo(14),
+            decoration: campo('Nome para a equipe', erro: _erro),
+            onSubmitted: (_) => _salvar()),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<int>(
+            value: _empresa,
+            isExpanded: true,
+            style: Mix.corpo(14),
+            decoration: campo('Empresa'),
+            items: [
+              for (final e in widget.empresas)
+                DropdownMenuItem(value: e.id, child: Text(e.nome, overflow: TextOverflow.ellipsis))
+            ],
+            onChanged: (v) => _empresa = v),
+        const SizedBox(height: 20),
+        Botao(_espera ? 'Salvando...' : 'Salvar', aoClicar: _espera ? null : _salvar),
       ]);
 }
 

@@ -79,10 +79,14 @@ switch ($Etapa) {
     Write-Host "::add-mask::$senhaPainel"
     Painel 'criar' @{ nome = 'Administrador de teste'; usuario = 'teste'; senha = $senhaPainel } | Out-Null
     Esperar 'Cliente apareceu sozinho no painel' 60 { (Painel 'tudo').computadores | Where-Object { $_.id -eq $id -and $_.ligado } } | Out-Null
+    $medida = Esperar 'desempenho do computador no painel' 60 { ((Painel 'tudo').computadores | Where-Object { $_.id -eq $id -and $null -ne $_.desempenho.cpu.uso }).desempenho }
+    $medida | ConvertTo-Json -Depth 6
+    Conferir 'processador, memória e disco informados' ($medida.cpu.modelo -and $medida.memoria.total -gt 0 -and ($medida.discos.volumes | Where-Object letra -eq 'C'))
     foreach ($n in 'Padaria Exemplo', 'Clinica Modelo', 'Mercado Teste') { Painel 'empresa' @{ nome = $n } | Out-Null }
     $empresa = ((Painel 'tudo').empresas | Where-Object nome -eq 'Padaria Exemplo').id
     Painel 'computador' @{ id = $id; apelido = 'Caixa 02'; empresa = $empresa } | Out-Null
-    Painel 'usuario' @{ nome = 'Lucas Teste'; usuario = 'lucas'; senha = $senhaPainel } | Out-Null
+    $perfil = ((Painel 'tudo').perfis | Where-Object conectar | Select-Object -First 1).id
+    Painel 'usuario' @{ nome = 'Lucas Teste'; usuario = 'lucas'; senha = $senhaPainel; perfil = $perfil } | Out-Null
     $rede = ((Get-Content servidor\configuracao-dos-programas.txt)[0] -split ': ')[1]
     $fora = try { (Invoke-WebRequest "http://${rede}:21114/" -UseBasicParsing).StatusCode } catch { [int]$_.Exception.Response.StatusCode }
     Conferir 'administração não abre pelo endereço da rede' ($fora -eq 403)

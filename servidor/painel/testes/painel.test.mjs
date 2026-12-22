@@ -22,15 +22,18 @@ function pedir(metodo, caminho, corpo, cab = {}, porta = PORTA) {
 const adm = (acao, v, cab = {}) => pedir("POST", `/adm/${acao}`, v, { "x-mixremote": "1", cookie, ...cab });
 const api = (acao, v) => pedir("POST", `/api/${acao}`, v);
 const tec = (token) => pedir("GET", "/tec/lista", undefined, { authorization: `Bearer ${token}` });
+const perfil = async (nome) => (await adm("tudo")).j.perfis.find((p) => p.nome === nome).id;
 const PC = { id: "123456789", uuid: "dXVpZC0x" };
 const SENHA = randomUUID(); // sorteada a cada teste
 
-before(async () => {
+async function ligar() {
   programa = spawn(exe, [join(pasta, "p.db"), String(PORTA)], { stdio: "inherit" });
   for (let i = 0; i < 50; i++) { try { await pedir("GET", "/"); return; } catch { await new Promise((r) => setTimeout(r, 100)); } }
   throw new Error("o painel não abriu");
-});
-after(async () => { const fim = new Promise((r) => programa.on("exit", r)); programa.kill(); await fim; rmSync(pasta, { recursive: true, force: true }); });
+}
+async function desligar() { const fim = new Promise((r) => programa.on("exit", r)); programa.kill(); await fim; }
+before(ligar);
+after(async () => { await desligar(); rmSync(pasta, { recursive: true, force: true }); });
 
 test("primeiro acesso cria um administrador só", async () => {
   assert.equal((await adm("estado")).j.primeira, true);
@@ -66,7 +69,7 @@ test("a empresa cadastrada chega ao técnico, e só com senha", async () => {
   assert.equal((await adm("empresa", { nome: "Padaria Exemplo" })).s, 200);
   assert.equal((await adm("empresa", { nome: "padaria exemplo" })).s, 400);
   const empresa = (await adm("tudo")).j.empresas[0].id;
-  assert.equal((await adm("usuario", { nome: "Lucas Teste", usuario: "lucas", senha: SENHA })).s, 200);
+  assert.equal((await adm("usuario", { nome: "Lucas Teste", usuario: "lucas", senha: SENHA, perfil: await perfil("Técnico") })).s, 200);
   assert.equal((await tec("nada")).s, 401);
   assert.equal((await pedir("POST", "/tec/entrar", { usuario: "lucas", senha: "errada" })).s, 401);
   const e = await pedir("POST", "/tec/entrar", { usuario: "lucas", senha: SENHA, programa: "987654321" });
@@ -77,7 +80,7 @@ test("a empresa cadastrada chega ao técnico, e só com senha", async () => {
   const l = (await tec(token)).j;
   assert.equal(l.empresas[0].nome, "Padaria Exemplo"); assert.equal(l.computadores[0].apelido, "Caixa 02");
   assert.equal((await adm("tudo", undefined, { cookie: `mix=${token}` })).s, 401, "técnico não administra");
-  assert.equal((await adm("entrar", { usuario: "lucas", senha: SENHA })).s, 401);
+  assert.equal((await adm("entrar", { usuario: "lucas", senha: SENHA, perfil: await perfil("Técnico") })).s, 401);
 });
 
 test("a conexão mostra o técnico e pode ser encerrada", async () => {
@@ -96,7 +99,7 @@ test("a conexão mostra o técnico e pode ser encerrada", async () => {
 
 test("acesso desativado cai na hora e muitas tentativas bloqueiam", async () => {
   const u = (await adm("tudo")).j.usuarios.find((x) => x.usuario === "lucas");
-  await adm("usuario", { id: u.id, nome: u.nome, usuario: u.usuario, ativo: false });
+  await adm("usuario", { id: u.id, nome: u.nome, usuario: u.usuario, perfil: u.perfil, ativo: false });
   assert.equal((await tec(token)).s, 401);
   const eu = (await adm("tudo")).j.eu;
   assert.equal((await adm("usuario-apagar", { id: eu })).s, 400);
@@ -132,7 +135,7 @@ test("cópias com data errada não tiram a de hoje, e outros arquivos ficam", as
 test("salvar algo que outra janela apagou avisa, em vez de dizer que salvou", async () => {
   assert.match((await adm("empresa", { id: 999, nome: "Sumiu" })).j.erro, /não existe mais/);
   assert.match((await adm("computador", { id: "111222333", apelido: "Sumiu", empresa: null })).j.erro, /não está mais/);
-  assert.match((await adm("usuario", { id: 999, nome: "Sumiu", usuario: "sumiu" })).j.erro, /não existe mais/);
+  assert.match((await adm("usuario", { id: 999, nome: "Sumiu", usuario: "sumiu", perfil: await perfil("Técnico") })).j.erro, /não existe mais/);
 });
 
 test("a cópia do dia não leva as entradas abertas", async () => {
@@ -183,4 +186,49 @@ test("tentativas ao mesmo tempo não passam do limite", async () => {
   const r = await Promise.all(Array.from({ length: 60 }, () => adm("entrar", { usuario: "ana", senha: "x" })));
   assert.equal(r.filter((x) => x.s === 401).length, 5);
   assert.equal(r.filter((x) => x.s === 429).length, 55);
+});
+
+test("o perfil define as empresas e o que o técnico pode fazer", async () => {
+  await adm("sair"); cookie = "";
+  await desligar();
+  await ligar(); // as tentativas do teste anterior ficam na memória
+  const senha = /Nova senha: (\w{14})/.exec(spawnSync(exe, [join(pasta, "p.db"), "nova-senha"], { encoding: "utf8" }).stdout)[1];
+  cookie = (await adm("entrar", { usuario: "ana", senha })).h["set-cookie"][0].split(";")[0];
+  for (const nome of ["Loja A", "Loja B"]) await adm("empresa", { nome });
+  const t = (await adm("tudo")).j, [a, b] = ["Loja A", "Loja B"].map((n) => t.empresas.find((e) => e.nome === n).id);
+  for (const [id, empresa] of [["300000001", a], ["300000002", b]]) assert.equal((await adm("computador", { id, apelido: "PC " + id, empresa, novo: true })).s, 200);
+  assert.equal((await adm("usuario", { nome: "Bia", usuario: "bia", senha: SENHA })).s, 400, "sem perfil não cria");
+  assert.equal((await adm("perfil", { nome: "Só A", conectar: true })).s, 400, "sem empresa não cria");
+  assert.equal((await adm("perfil", { nome: "Só A", conectar: true, empresas: [a] })).s, 200);
+  const soA = await perfil("Só A");
+  assert.equal((await adm("usuario", { nome: "Bia", usuario: "bia", senha: SENHA, perfil: soA })).s, 200);
+  const token = (await pedir("POST", "/tec/entrar", { usuario: "bia", senha: SENHA })).j.token;
+  const mudar = (v) => pedir("POST", "/tec/computador", v, { authorization: `Bearer ${token}` });
+  let l = (await tec(token)).j;
+  assert.deepEqual(l.pode, { conectar: true, editar: false });
+  assert.deepEqual(l.empresas.map((e) => e.nome), ["Loja A"]); assert.deepEqual(l.computadores.map((c) => c.id), ["300000001"]);
+  assert.equal((await mudar({ id: "300000001", apelido: "X", empresa: a })).s, 403);
+  await adm("perfil", { id: soA, nome: "Só A", conectar: false, editar: true, empresas: [a] });
+  assert.deepEqual((await tec(token)).j.pode, { conectar: false, editar: true }, "a mudança vale na hora");
+  assert.equal((await mudar({ id: "300000001", apelido: "Caixa 1", empresa: a })).s, 200);
+  assert.equal((await mudar({ id: "300000001", apelido: "Caixa 1", empresa: b })).s, 400, "não manda para empresa que não vê");
+  assert.equal((await mudar({ id: "300000002", apelido: "X", empresa: a })).s, 400, "não mexe no que não vê");
+  assert.equal((await mudar({ id: "300000001", apelido: "X", empresa: null })).s, 400);
+  assert.equal((await tec(token)).j.computadores[0].apelido, "Caixa 1");
+  assert.equal((await adm("perfil-apagar", { id: soA })).s, 400, "em uso não apaga");
+  await adm("empresa-apagar", { id: a });
+  assert.equal((await tec(token)).j.empresas.length, 0);
+});
+
+test("o desempenho chega limpo ao painel", async () => {
+  const pc = { id: "300000009", uuid: "dXVpZC05" };
+  await api("sysinfo", { ...pc, hostname: "PC-09" });
+  const dele = async () => (await adm("tudo")).j.computadores.find((c) => c.id === pc.id).desempenho;
+  assert.equal(await dele(), null);
+  await api("heartbeat", { ...pc, desempenho: { cpu: { modelo: "Processador\u0000 X", nucleos: 4, logicos: 8, uso: 900 }, memoria: { total: 8, usada: -1, pentes: Array(99).fill({ modelo: "P" }) }, discos: [{ modelo: "SSD Y", tipo: "SSD", tamanho: 10, volumes: [{ letra: "C", total: 10, livre: 4, x: 1 }] }], extra: "x" } });
+  const p = await dele();
+  assert.equal(p.cpu.modelo, "Processador X"); assert.equal(p.cpu.uso, 100); assert.equal(p.memoria.usada, null);
+  assert.equal(p.memoria.pentes.length, 16); assert.deepEqual(p.discos[0].volumes, [{ letra: "C", total: 10, livre: 4 }]); assert.equal(p.extra, undefined);
+  await api("heartbeat", { ...pc, desempenho: "x" });
+  assert.ok(await dele(), "um aviso sem desempenho não apaga o último");
 });

@@ -21,14 +21,33 @@ CREATE TABLE IF NOT EXISTS conexoes (
   id INTEGER PRIMARY KEY, computador TEXT NOT NULL REFERENCES computadores(id) ON DELETE CASCADE,
   conexao INTEGER NOT NULL, tecnico TEXT NOT NULL DEFAULT '', programa TEXT NOT NULL DEFAULT '',
   tipo INTEGER NOT NULL DEFAULT 0, inicio INTEGER NOT NULL, fim INTEGER);
+CREATE TABLE IF NOT EXISTS perfis (
+  id INTEGER PRIMARY KEY, nome TEXT NOT NULL UNIQUE COLLATE NOCASE, conectar INTEGER NOT NULL DEFAULT 0,
+  editar INTEGER NOT NULL DEFAULT 0, todas INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS perfil_empresas (
+  perfil INTEGER NOT NULL REFERENCES perfis(id) ON DELETE CASCADE,
+  empresa INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE, PRIMARY KEY (perfil, empresa));
 CREATE INDEX IF NOT EXISTS conexoes_abertas ON conexoes(computador) WHERE fim IS NULL;
 CREATE INDEX IF NOT EXISTS conexoes_inicio ON conexoes(inicio);
+";
+
+/// Beta 0.6.0. Quem já era técnico continua vendo todas as empresas, no perfil Técnico.
+const PERFIS: &str = "
+BEGIN;
+ALTER TABLE usuarios ADD COLUMN perfil INTEGER REFERENCES perfis(id) ON DELETE RESTRICT;
+ALTER TABLE computadores ADD COLUMN desempenho TEXT;
+INSERT INTO perfis (nome, conectar, editar, todas) VALUES ('Consulta',0,0,1), ('Técnico',1,0,1), ('Supervisor',1,1,1);
+UPDATE usuarios SET perfil=(SELECT id FROM perfis WHERE nome='Técnico') WHERE adm=0;
+PRAGMA user_version=1;
+COMMIT;
 ";
 
 pub fn abrir(caminho: &str) -> Result<Connection> {
     let c = Connection::open(caminho)?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
     c.execute_batch(ESQUEMA)?;
+    let versao: i64 = c.query_row("PRAGMA user_version", [], |l| l.get(0))?;
+    if versao < 1 { c.execute_batch(PERFIS)?; }
     Ok(c)
 }
 
@@ -77,4 +96,30 @@ pub fn conferir_conexoes(c: &Connection, id: &str, abertas: &[i64], agora: i64) 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    #[test]
+    fn cadastro_anterior_ganha_perfis_sem_perder_nada() {
+        let caminho = std::env::temp_dir().join(format!("painel-antigo-{}.db", std::process::id()));
+        let nome = caminho.to_string_lossy().into_owned();
+        let c = rusqlite::Connection::open(&caminho).unwrap();
+        c.execute_batch("
+            CREATE TABLE usuarios (id INTEGER PRIMARY KEY, nome TEXT NOT NULL, usuario TEXT NOT NULL UNIQUE COLLATE NOCASE,
+              senha TEXT NOT NULL, adm INTEGER NOT NULL DEFAULT 0, ativo INTEGER NOT NULL DEFAULT 1, visto INTEGER);
+            CREATE TABLE computadores (id TEXT PRIMARY KEY, uuid TEXT NOT NULL DEFAULT '', empresa INTEGER, apelido TEXT NOT NULL DEFAULT '', criado INTEGER NOT NULL);
+            INSERT INTO usuarios (nome, usuario, senha, adm) VALUES ('Ana','ana','x',1), ('Beto','beto','x',0);
+            INSERT INTO computadores (id, apelido, criado) VALUES ('123456','Caixa',1);").unwrap();
+        c.close().unwrap();
+        for _ in 0..2 {
+            let c = super::abrir(&nome).unwrap();
+            let l: Vec<(String, Option<String>)> = c.prepare("SELECT u.usuario, p.nome FROM usuarios u LEFT JOIN perfis p ON p.id=u.perfil ORDER BY u.id").unwrap()
+                .query_map([], |l| Ok((l.get(0)?, l.get(1)?))).unwrap().map(Result::unwrap).collect();
+            assert_eq!(l, [("ana".into(), None), ("beto".into(), Some("Técnico".into()))]);
+            assert_eq!(c.query_row("SELECT count(*) FROM perfis", [], |l| l.get::<_, i64>(0)).unwrap(), 3);
+            assert_eq!(c.query_row("SELECT apelido FROM computadores", [], |l| l.get::<_, String>(0)).unwrap(), "Caixa");
+        }
+        for fim in ["", "-wal", "-shm"] { std::fs::remove_file(format!("{nome}{fim}")).ok(); }
+    }
 }
