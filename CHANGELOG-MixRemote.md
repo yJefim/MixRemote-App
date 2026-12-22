@@ -2,6 +2,14 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.8.0 (22/12/2026)
+
+- **Serviços do Windows:** aba nova no detalhe do computador, no painel e no Técnico, com busca e situação de cada serviço. Quem tem a permissão no perfil inicia, para ou reinicia um deles, sempre com confirmação. O perfil Supervisor já vem com ela.
+- **Proteção:** serviços essenciais do Windows, da rede, do antivírus do Windows e o próprio MixRemote não podem ser parados. O pedido só vale se vier do nosso servidor e é cancelado se o computador não responder em 60 segundos.
+- **Histórico:** mostra quem mudou cada serviço, em qual computador e o resultado.
+- **Aceite da instalação:** cita o desempenho e os serviços. Precisa do MixRemote Cliente desta versão.
+- **Painel:** os ícones não piscam mais quando a tela se atualiza.
+
 ## beta 0.7.0 (22/12/2026)
 
 - **Código do autenticador:** técnicos e administrador entram com usuário, senha e um código de 6 números do Google Autenticador ou de outro aplicativo parecido. O código é pedido no primeiro acesso e de novo a cada 7 dias, em cada computador.

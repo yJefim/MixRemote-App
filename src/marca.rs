@@ -79,21 +79,90 @@ pub fn tem_servidor() -> bool {
     !crate::common::get_custom_rendezvous_server(escolhido).is_empty()
 }
 
-/// Envia um pedido cifrado ao painel. Sem servidor próprio configurado, nada sai daqui.
+/// Pedido do Técnico ao painel.
 #[tokio::main(flavor = "current_thread")]
 pub async fn pedir_ao_painel(pedido: &str) -> hbb_common::ResultType<String> {
-    use hbb_common::{anyhow::anyhow, base64::Engine as _};
     let base = crate::ui_interface::get_api_server();
-    if base.is_empty() || crate::is_public(&base) {
+    let chave = crate::common::get_key(false).await;
+    Ok(conversar(&format!("{base}/tec/pedido"), &chave, &serde_json::from_str(pedido)?).await?.to_string())
+}
+
+/// Envia um pedido cifrado e só aceita resposta de quem tem a chave privada do servidor.
+/// Sem servidor próprio configurado, nada sai daqui.
+async fn conversar(endereco: &str, chave: &str, conteudo: &serde_json::Value) -> hbb_common::ResultType<serde_json::Value> {
+    use hbb_common::{anyhow::anyhow, base64::Engine as _};
+    if !endereco.starts_with("http") || crate::is_public(endereco) {
         return Err(anyhow!("sem servidor configurado"));
     }
     let b64 = hbb_common::base64::engine::general_purpose::STANDARD;
-    let chave = b64.decode(crate::common::get_key(false).await.trim())?;
-    let conteudo = serde_json::from_str(pedido)?;
-    let p = crate::cofre::fechar(&chave, &conteudo).ok_or_else(|| anyhow!("chave do servidor inválida"))?;
-    let r = crate::post_request(format!("{base}/tec/pedido"), b64.encode(&p.corpo), "").await?;
-    let v = p.abrir(&b64.decode(r.trim())?).ok_or_else(|| anyhow!("a resposta não veio do nosso servidor"))?;
-    Ok(v.to_string())
+    let chave = b64.decode(chave.trim())?;
+    let p = crate::cofre::fechar(&chave, conteudo).ok_or_else(|| anyhow!("chave do servidor inválida"))?;
+    let r = crate::post_request(endereco.to_owned(), b64.encode(&p.corpo), "").await?;
+    p.abrir(&b64.decode(r.trim())?).ok_or_else(|| anyhow!("a resposta não veio do nosso servidor"))
+}
+
+/// O painel avisou que há um pedido de serviço. O aviso chega sem cifra e não diz qual: o pedido é buscado em
+/// uma conversa cifrada. Um aviso falso só gera uma busca vazia.
+pub fn atender_painel(sinal: &str) {
+    #[cfg(windows)]
+    if VARIANTE == "cliente" {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static ATENDENDO: AtomicBool = AtomicBool::new(false);
+        if ATENDENDO.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let endereco = sinal.replace("/api/heartbeat", "/api/cliente");
+        std::thread::spawn(move || {
+            if let Err(e) = atender(&endereco) {
+                hbb_common::log::warn!("serviços: {e}");
+            }
+            ATENDENDO.store(false, Ordering::SeqCst);
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = sinal;
+}
+
+/// Enquanto alguém olha a lista, busca a cada 2 segundos, para o pedido não esperar o próximo aviso.
+#[cfg(windows)]
+#[tokio::main(flavor = "current_thread")]
+async fn atender(endereco: &str) -> hbb_common::ResultType<()> {
+    use desempenho::servicos::{listar, mudar, Acao};
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+    let chave = crate::common::get_key(true).await;
+    let (id, uuid) = (Config::get_id(), crate::encode64(hbb_common::get_uuid()));
+    let mut fim = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < fim {
+        let r = conversar(endereco, &chave, &json!({ "id": id, "uuid": uuid, "acao": "buscar" })).await?;
+        let pedido = &r["v"];
+        let mut resposta = json!({ "id": id, "uuid": uuid, "acao": "resultado" });
+        if let (Some(n), Some(servico)) = (pedido["acao"].as_i64(), pedido["servico"].as_str()) {
+            let acao = match pedido["fazer"].as_str() {
+                Some("iniciar") => Some(Acao::Iniciar),
+                Some("parar") => Some(Acao::Parar),
+                Some("reiniciar") => Some(Acao::Reiniciar),
+                _ => None,
+            };
+            resposta["n"] = json!(n);
+            match acao.ok_or_else(|| "Pedido desconhecido. Atualize o MixRemote Cliente.".to_owned()).and_then(|a| mudar(servico, a)) {
+                Ok(outros) => resposta["outros"] = json!(outros.join(", ")),
+                Err(e) => resposta["erro"] = json!(e),
+            }
+            hbb_common::log::info!("serviço {servico}: {}", pedido["fazer"]);
+        } else if pedido["listar"] != true {
+            hbb_common::sleep(2.).await;
+            continue;
+        }
+        match listar() {
+            Ok(l) => resposta["lista"] = json!(l),
+            Err(e) if resposta["n"].is_null() => resposta["erro"] = json!(e),
+            Err(_) => {}
+        }
+        conversar(endereco, &chave, &resposta).await?;
+        fim = Instant::now() + Duration::from_secs(60);
+    }
+    Ok(())
 }
 
 /// Processador, memória e discos, para o painel. Vazio no Técnico e quando não há medida nova.

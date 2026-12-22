@@ -294,6 +294,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
         atualizar: bind.mainIsInstalled() && bind.mainIsInstalledLowerVersion(),
         podeConectar: p?['pode']?['conectar'] ?? true,
         podeEditar: p?['pode']?['editar'] ?? false,
+        podeServicos: p?['pode']?['servicos'] ?? false,
         versao: _versao);
   }
 
@@ -327,6 +328,23 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
           conectar: _conectar,
           favoritar: _favoritar,
           editar: _editar,
+          verServicos: (id) async {
+            try {
+              return await _pedir('servicos', corpo: {'id': id}, token: _codigo);
+            } catch (_) {
+              return null; // sem contato: mantém o que já está na tela
+            }
+          },
+          mudarServico: (id, servico, fazer) async {
+            try {
+              await _pedir('servico', corpo: {'id': id, 'servico': servico, 'fazer': fazer}, token: _codigo);
+              return null;
+            } on _Recusado catch (e) {
+              return e.texto.isEmpty ? 'O painel recusou o pedido.' : e.texto;
+            } catch (_) {
+              return 'O painel não respondeu. Tente de novo.';
+            }
+          },
           guardarAbas: (l) => bind.mainSetLocalOption(key: _abas, value: l.join(',')),
           entrar: _entrar,
           sair: _sair,

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/mix/entrada.dart';
 import 'package:flutter_hbb/mix/estilo.dart';
+import 'package:flutter_hbb/mix/servicos.dart';
 import 'package:flutter_hbb/mix/tela_cliente.dart';
 import 'package:flutter_hbb/mix/tela_tecnico.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,10 +27,22 @@ Future<void> _letras() async {
   await carregar('MaterialIcons', ['fonts/MaterialIcons-Regular.otf']);
 }
 
+Future<Map<String, dynamic>?> _verServicos(String id) async => {
+      'agora': 1000,
+      'em': 995,
+      'ultima': {'servico': 'MSSQLSERVER', 'fazer': 'reiniciar', 'certo': true, 'resultado': 'Feito. Também: SQLSERVERAGENT.', 'inicio': 900},
+      'lista': [
+        {'nome': 'Spooler', 'titulo': 'Spooler de Impressão', 'estado': 'ligado', 'inicio': 'automático', 'essencial': false},
+        {'nome': 'BkpEx', 'titulo': 'Backup Exemplo', 'estado': 'parado', 'inicio': 'manual', 'essencial': false},
+        {'nome': 'RpcSs', 'titulo': 'Chamada de Procedimento Remoto (RPC)', 'estado': 'ligado', 'inicio': 'automático', 'essencial': true},
+      ],
+    };
 final _acoesTecnico = AcoesTecnico(
     conectar: (_, {arquivos = false}) {},
     favoritar: (_) {},
     editar: (_) {},
+    verServicos: _verServicos,
+    mudarServico: (_, __, ___) async => null,
     guardarAbas: (_) {},
     entrar: () {},
     sair: () {},
@@ -148,6 +161,53 @@ void main() {
     });
   }
 
+  testWidgets('serviços: pergunta antes de mudar, e quem não pode só vê a lista', (t) async {
+    t.view.physicalSize = const Size(420, 760);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final pedidos = <String>[];
+    Widget tela(bool pode) => MaterialApp(
+        home: Scaffold(
+            backgroundColor: Mix.branco,
+            body: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Servicos(
+                    key: ValueKey(pode),
+                    id: '402881910',
+                    nome: 'Servidor',
+                    podeMudar: pode,
+                    ver: _verServicos,
+                    mudar: (id, s, f) async {
+                      pedidos.add('$id $s $f');
+                      return 'Já há um pedido em andamento neste computador.';
+                    }))));
+    await t.pumpWidget(tela(false));
+    await t.pump();
+    expect(find.text('Backup Exemplo'), findsOneWidget);
+    expect(find.text('Reiniciar'), findsNothing);
+    await t.pumpWidget(tela(true));
+    await t.pump();
+    expect(find.text('Essencial: não pode ser parado'), findsOneWidget);
+    expect(find.text('Reiniciar'), findsOneWidget); // o essencial não tem botão
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('fotos/tecnico-servicos.png'));
+    await t.tap(find.text('Reiniciar'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancelar'));
+    await t.pumpAndSettle();
+    expect(pedidos, isEmpty);
+    await t.tap(find.text('Reiniciar'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Reiniciar').last);
+    await t.pumpAndSettle();
+    expect(pedidos, ['402881910 Spooler reiniciar']);
+    expect(find.text('Já há um pedido em andamento neste computador.'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'bkp');
+    await t.pump();
+    expect(find.text('Spooler de Impressão'), findsNothing);
+    expect(find.text('Iniciar'), findsOneWidget);
+    await t.pumpWidget(const SizedBox()); // para o relógio
+  });
+
   testWidgets('a entrada pede o código do autenticador e mostra o QR no primeiro acesso', (t) async {
     t.view.physicalSize = const Size(700, 760);
     t.view.devicePixelRatio = 1;
@@ -193,6 +253,8 @@ void main() {
         conectar: (_, {arquivos = false}) {},
         favoritar: (_) {},
         editar: (_) {},
+        verServicos: _verServicos,
+        mudarServico: (_, __, ___) async => null,
         guardarAbas: (l) => guardadas.add([...l]),
         entrar: () {},
         sair: () {},
@@ -257,6 +319,8 @@ void main() {
         conectar: (_, {arquivos = false}) {},
         favoritar: (_) {},
         editar: (_) {},
+        verServicos: _verServicos,
+        mudarServico: (_, __, ___) async => null,
         guardarAbas: (l) => guardadas.add([...l]),
         entrar: () {},
         sair: () {},

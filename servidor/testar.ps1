@@ -154,6 +154,18 @@ switch ($Etapa) {
     Esperar 'Cliente volta ligado ao painel depois de reiniciar o serviço' 90 { $p = Computador; $p.ligado -and $p.visto -gt $volta -and -not $p.tecnico } | Out-Null
     Start-Process $inst -ArgumentList '--connect', $e.id, '--password', $e.senha
     Esperar 'Técnico conecta de novo com a mesma senha fixa' 90 { (Computador).tecnico -eq 'Lucas Teste' } | Out-Null
+    # Serviços: o pedido sai do painel, o Cliente busca cifrado e executa.
+    Start-Service Spooler
+    $lista = Esperar 'painel recebe a lista de serviços' 60 { $r = Painel 'servicos' @{ id = $e.id }; if ($r.lista) { $r.lista } }
+    Conferir 'serviço essencial marcado' (($lista | Where-Object nome -eq 'RpcSs').essencial)
+    $antigo = (Get-CimInstance Win32_Service -Filter "Name='Spooler'").ProcessId
+    Painel 'servico' @{ id = $e.id; servico = 'Spooler'; fazer = 'reiniciar' } | Out-Null
+    $u = Esperar 'resultado do serviço no painel' 90 { $r = Painel 'servicos' @{ id = $e.id }; if ($r.ultima) { $r.ultima } }
+    $novo = (Get-CimInstance Win32_Service -Filter "Name='Spooler'").ProcessId
+    Conferir "Spooler reiniciado de verdade ($antigo para $novo): $($u.resultado)" ($u.certo -and $novo -and $novo -ne $antigo)
+    $negado = try { Painel 'servico' @{ id = $e.id; servico = 'RpcSs'; fazer = 'parar' }; $false } catch { $true }
+    Conferir 'serviço essencial recusado' $negado
+    Conferir 'histórico guarda quem mudou o serviço' ((Painel 'acoes')[0].quem -eq 'Administrador de teste')
     Painel 'encerrar' @{ id = $e.id } | Out-Null
     Esperar 'painel encerra a sessão' 40 { $null -eq (Computador).tecnico } | Out-Null
     Foto 'encerrado'

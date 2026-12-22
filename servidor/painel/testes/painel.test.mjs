@@ -230,11 +230,11 @@ test("o perfil define as empresas e o que o técnico pode fazer", async () => {
   const token = (await entrarTec({ usuario: "bia", senha: SENHA })).j.token;
   const mudar = (v) => tecnico("computador", v, token);
   let l = (await tec(token)).j;
-  assert.deepEqual(l.pode, { conectar: true, editar: false });
+  assert.deepEqual(l.pode, { conectar: true, editar: false, servicos: false });
   assert.deepEqual(l.empresas.map((e) => e.nome), ["Loja A"]); assert.deepEqual(l.computadores.map((c) => c.id), ["300000001"]);
   assert.equal((await mudar({ id: "300000001", apelido: "X", empresa: a })).s, 403);
   await adm("perfil", { id: soA, nome: "Só A", conectar: false, editar: true, empresas: [a] });
-  assert.deepEqual((await tec(token)).j.pode, { conectar: false, editar: true }, "a mudança vale na hora");
+  assert.deepEqual((await tec(token)).j.pode, { conectar: false, editar: true, servicos: false }, "a mudança vale na hora");
   assert.equal((await mudar({ id: "300000001", apelido: "Caixa 1", empresa: a })).s, 200);
   assert.equal((await mudar({ id: "300000001", apelido: "Caixa 1", empresa: b })).s, 400, "não manda para empresa que não vê");
   assert.equal((await mudar({ id: "300000002", apelido: "X", empresa: a })).s, 400, "não mexe no que não vê");
@@ -338,4 +338,52 @@ test("o código do autenticador é pedido por computador e não vale duas vezes"
   assert.equal((await tec(r.j.token)).s, 401, "refazer o autenticador derruba as entradas");
   const novo = (await tecnico("entrar", { ...eu, aparelho: r.j.aparelho })).j;
   assert.equal(novo.falta, "cadastro"); assert.notEqual(novo.segredo, a.segredo);
+});
+
+test("serviços: só quem pode, uma vez, e só o Cliente certo executa", async () => {
+  const pc = { id: "300000077", uuid: "dXVpZDc3" };
+  await api("sysinfo", { ...pc, hostname: "SRV-77" });
+  await adm("empresa", { nome: "Loja S" });
+  const empresa = (await adm("tudo")).j.empresas.find((e) => e.nome === "Loja S").id;
+  await adm("computador", { id: pc.id, empresa });
+  for (const [nome, servicos] of [["Vê", false], ["Mexe", true]]) {
+    await adm("perfil", { nome, conectar: true, servicos, empresas: [empresa] });
+    await adm("usuario", { nome, usuario: nome === "Vê" ? "ve" : "mexe", senha: SENHA, perfil: await perfil(nome) });
+  }
+  const [ve, mexe] = [(await entrarTec({ usuario: "ve", senha: SENHA })).j.token, (await entrarTec({ usuario: "mexe", senha: SENHA })).j.token];
+  assert.equal((await tec(mexe)).j.pode.servicos, true);
+  const cliente = async (v, quem = pc) => { const x = fechar(publica, { ...quem, ...v }), r = await pedir("POST", "/api/cliente", x.corpo); return r.s === 200 ? x.abrir(r.t).v : r.s; };
+  const lista = [{ nome: "Spooler", titulo: "Impressão", estado: "ligado", inicio: "automático", essencial: false }, { nome: "RpcSs", titulo: "RPC", estado: "ligado", essencial: true }];
+  const ver = async (token) => (await tecnico("servicos", { id: pc.id }, token)).j;
+  const mudar = (token, servico = "Spooler", fazer = "reiniciar") => tecnico("servico", { id: pc.id, servico, fazer }, token);
+
+  await api("heartbeat", pc);
+  assert.equal((await mudar(mexe)).s, 400, "sem a lista não muda");
+  assert.equal((await ver(ve)).lista, null);
+  assert.deepEqual((await api("heartbeat", pc)).j, { mix: true }, "o aviso aberto não diz o que é");
+  assert.equal(await cliente({ acao: "buscar" }, { ...pc, uuid: "b3V0cm8=" }), 400, "outro programa não busca");
+  assert.deepEqual(await cliente({ acao: "buscar" }), { listar: true });
+  assert.deepEqual(await cliente({ acao: "buscar" }), {});
+  await cliente({ acao: "resultado", lista });
+  assert.equal((await ver(ve)).lista[0].titulo, "Impressão");
+
+  assert.equal((await mudar(ve)).s, 403, "sem a permissão não muda");
+  assert.equal((await mudar(mexe, "RpcSs", "parar")).s, 400, "essencial não para");
+  assert.equal((await mudar(mexe, "NaoExiste")).s, 400);
+  assert.equal((await mudar(mexe, "Spooler", "formatar")).s, 400);
+  assert.equal((await mudar(mexe)).s, 200);
+  assert.equal((await mudar(mexe)).s, 400, "um pedido por vez");
+  const ordem = await cliente({ acao: "buscar" });
+  assert.equal(ordem.servico, "Spooler"); assert.equal(ordem.fazer, "reiniciar");
+  assert.equal((await cliente({ acao: "buscar" })).servico, undefined, "não entrega duas vezes");
+  await cliente({ acao: "resultado", n: ordem.acao + 1, erro: "" });
+  assert.equal((await ver(ve)).mudanca.entregue, true, "resultado de outro pedido não vale");
+  await cliente({ acao: "resultado", n: ordem.acao, outros: "Fax", lista });
+  const v = await ver(ve);
+  assert.equal(v.mudanca, null); assert.equal(v.ultima.certo, true); assert.equal(v.ultima.resultado, "Feito. Também: Fax."); assert.equal(v.ultima.quem, "Mexe");
+  const a = (await adm("acoes")).j[0];
+  assert.equal(a.quem, "Mexe"); assert.equal(a.empresa, "Loja S"); assert.equal(a.fazer, "reiniciar");
+  await adm("computador", { id: pc.id, empresa: null });
+  assert.equal((await tecnico("servicos", { id: pc.id }, mexe)).s, 400, "fora da empresa ninguém vê");
+  assert.equal((await adm("servico", { id: pc.id, servico: "Spooler", fazer: "parar" })).s, 200, "o administrador pode");
 });

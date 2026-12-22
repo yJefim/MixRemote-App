@@ -172,7 +172,7 @@ class TelaCliente extends StatelessWidget {
                 'Instalação',
                 'Autorize o suporte',
                 'Equipe Mix Solução',
-                'Instalar autoriza a equipe a atender este computador. Um aviso aparece em toda conexão.'
+                'Instalar autoriza a equipe a atender este computador, ver o desempenho e os serviços do Windows e reiniciar serviços. Um aviso aparece em toda conexão.'
               )
             : (
                 'Suporte remoto',

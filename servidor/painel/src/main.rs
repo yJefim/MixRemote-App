@@ -7,6 +7,7 @@ mod codigo;
 mod cofre;
 mod porta;
 mod seguranca;
+mod servicos;
 
 use axum::{
     body::Bytes,
@@ -36,7 +37,7 @@ const MAX_POR_DIA_SEM_EMPRESA: i64 = 50;
 /// Cada conferência de senha usa 19 MB de memória.
 const MAX_CONFERENCIAS: usize = 2;
 
-struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore, cofre: cofre::Cofre, feitos: Mutex<VecDeque<[u8; 32]>> }
+struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore, cofre: cofre::Cofre, feitos: Mutex<VecDeque<[u8; 32]>>, servicos: servicos::Servicos }
 type E = State<Arc<Painel>>;
 
 struct Erro(StatusCode, String);
@@ -119,7 +120,72 @@ async fn sinal(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -
         c.execute("UPDATE computadores SET encerrar=0 WHERE id=?1", [&id])?;
         return ok(json!({ "disconnect": abertas }));
     }
-    ok(json!({}))
+    ok(if p.servicos.chama(&id) { json!({ "mix": true }) } else { json!({}) })
+}
+
+/// Conversa cifrada do Cliente: busca um pedido de serviço ou entrega o resultado.
+async fn cliente(State(p): E, b: Bytes) -> R {
+    let Some(x) = p.cofre.abrir(&b) else { return erro("Pedido inválido.") };
+    let (v, t) = (&x.pedido, agora());
+    let c = p.banco.lock().unwrap();
+    let Some(id) = conhecido(&c, v)? else { return erro("Computador desconhecido.") };
+    vencer(&p, &c, t)?;
+    let r = match v["acao"].as_str() {
+        Some("buscar") => p.servicos.buscar(&id, t),
+        Some("resultado") => {
+            let texto_erro = texto(v, "erro", 300);
+            let lista = v["lista"].as_array().map(|l| l.iter().take(1000).map(|s| json!({
+                "nome": texto(s, "nome", 256), "titulo": texto(s, "titulo", 256), "estado": texto(s, "estado", 10),
+                "inicio": texto(s, "inicio", 12), "essencial": s["essencial"] != false })).collect::<Vec<_>>());
+            let n = v["n"].as_i64();
+            if p.servicos.resultado(&id, n, lista.map(Value::from), texto_erro.clone(), t) {
+                let outros = texto(v, "outros", 300);
+                let resultado = if !texto_erro.is_empty() { texto_erro.clone() } else if outros.is_empty() { "Feito.".into() } else { format!("Feito. Também: {outros}.") };
+                c.execute("UPDATE acoes SET fim=?1, certo=?2, resultado=?3 WHERE id=?4", params![t, texto_erro.is_empty(), resultado, n])?;
+            }
+            json!({})
+        }
+        _ => return erro("Pedido inválido."),
+    };
+    x.responder(200, &r).map(IntoResponse::into_response).ok_or(Erro(StatusCode::INTERNAL_SERVER_ERROR, "Tente de novo.".into()))
+}
+fn vencer(p: &Painel, c: &Connection, t: i64) -> Result<(), Erro> {
+    for (acao, motivo) in p.servicos.vencidos(t) {
+        c.execute("UPDATE acoes SET fim=?1, resultado=?2 WHERE id=?3", params![t, motivo, acao])?;
+    }
+    Ok(())
+}
+
+/// O que a aba Serviços mostra, para o técnico e para o painel. Quem chama já conferiu se a pessoa vê o computador.
+fn ver_servicos(p: &Painel, c: &Connection, id: &str) -> Result<Value, Erro> {
+    let t = agora();
+    vencer(p, c, t)?;
+    let ligado: bool = c.query_row("SELECT coalesce(visto,0)>=?2 FROM computadores WHERE id=?1", params![id, t - LIGADO], |l| l.get(0))?;
+    let mut v = if ligado { p.servicos.ver(id, t) } else { json!({ "desligado": true }) };
+    let ultima = c.query_row("SELECT id, servico, fazer, certo, resultado, quem, inicio FROM acoes WHERE computador=?1 AND fim IS NOT NULL ORDER BY id DESC LIMIT 1", [id], |l|
+        Ok(json!({ "id": l.get::<_, i64>(0)?, "servico": l.get::<_, String>(1)?, "fazer": l.get::<_, String>(2)?, "certo": l.get::<_, bool>(3)?,
+            "resultado": l.get::<_, String>(4)?, "quem": l.get::<_, String>(5)?, "inicio": l.get::<_, i64>(6)? }))).optional()?;
+    v["ultima"] = json!(ultima);
+    v["agora"] = json!(t);
+    Ok(v)
+}
+fn pedir_servico(p: &Painel, c: &Connection, v: &Value, quem: &str) -> Result<Value, Erro> {
+    let (id, servico, fazer, t) = (texto(v, "id", 24), texto(v, "servico", 256), texto(v, "fazer", 10), agora());
+    if servico.is_empty() || !servicos::fazer_valido(&fazer) { return erro("Pedido inválido."); }
+    vencer(p, c, t)?;
+    let ligado = c.query_row("SELECT 1 FROM computadores WHERE id=?1 AND visto>=?2", params![id, t - LIGADO], |_| Ok(())).optional()?;
+    if ligado.is_none() { return erro("O computador está desligado."); }
+    // O Cliente confere de novo: aqui é só para avisar antes.
+    match p.servicos.essencial(&id, &servico) {
+        None => return erro("Esse serviço não está na lista do computador. Espere a lista carregar."),
+        Some(true) if fazer != "iniciar" => return erro("Esse serviço é essencial e não pode ser parado."),
+        _ => {}
+    }
+    if p.servicos.ocupado(&id) { return erro("Já há um pedido em andamento neste computador."); }
+    c.execute("INSERT INTO acoes (computador, quem, servico, fazer, inicio) VALUES (?1,?2,?3,?4,?5)", params![id, quem, servico, fazer, t])?;
+    p.servicos.pedir(&id, c.last_insert_rowid(), &servico, &fazer, t);
+    c.execute("DELETE FROM acoes WHERE fim<?1", [t - 365 * 86400])?;
+    Ok(json!({}))
 }
 
 async fn dados(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
@@ -175,14 +241,14 @@ async fn conexao(State(p): E, Path(tipo): Path<String>, b: Bytes) -> R {
 
 struct Quem { id: i64, nome: String, usuario: String }
 /// O que o técnico pode fazer. Conferido a cada pedido: mudar o perfil vale na hora.
-struct Pode { perfil: Option<i64>, conectar: bool, editar: bool, todas: bool }
-const TUDO: Pode = Pode { perfil: None, conectar: true, editar: true, todas: true };
+struct Pode { perfil: Option<i64>, conectar: bool, editar: bool, servicos: bool, todas: bool }
+const TUDO: Pode = Pode { perfil: None, conectar: true, editar: true, servicos: true, todas: true };
 
 fn pode(c: &Connection, usuario: i64) -> Result<Pode, Erro> {
     Ok(c.query_row(
-        "SELECT u.perfil, u.adm OR coalesce(p.conectar,0), u.adm OR coalesce(p.editar,0), u.adm OR coalesce(p.todas,0)
+        "SELECT u.perfil, u.adm OR coalesce(p.conectar,0), u.adm OR coalesce(p.editar,0), u.adm OR coalesce(p.todas,0), u.adm OR coalesce(p.servicos,0)
          FROM usuarios u LEFT JOIN perfis p ON p.id=u.perfil WHERE u.id=?1",
-        [usuario], |l| Ok(Pode { perfil: l.get(0)?, conectar: l.get(1)?, editar: l.get(2)?, todas: l.get(3)? }))?)
+        [usuario], |l| Ok(Pode { perfil: l.get(0)?, conectar: l.get(1)?, editar: l.get(2)?, todas: l.get(3)?, servicos: l.get(4)? }))?)
 }
 
 fn quem(c: &Connection, token: &str, adm: bool) -> Result<Quem, Erro> {
@@ -319,6 +385,7 @@ async fn tec(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> 
         }),
         "lista" => tec_lista(&p, token),
         "computador" => tec_computador(&p, token, corpo, x.unico),
+        "servicos" | "servico" => tec_servicos(&p, token, corpo, (acao == "servico").then_some(x.unico)),
         "sair" => p.banco.lock().unwrap().execute("DELETE FROM entradas WHERE token=?1 AND adm=0", [seguranca::resumo(token)])
             .map(|_| json!({})).map_err(Erro::from),
         _ => Err(Erro(StatusCode::NOT_FOUND, "Atualize o servidor do MixRemote.".into())),
@@ -334,19 +401,37 @@ fn tec_lista(p: &Painel, token: &str) -> Result<Value, Erro> {
     let q = quem(&c, token, false)?;
     c.execute("UPDATE usuarios SET visto=?1 WHERE id=?2", params![agora(), q.id])?;
     let pode = pode(&c, q.id)?;
-    Ok(json!({ "nome": q.nome, "usuario": q.usuario, "agora": agora(), "pode": { "conectar": pode.conectar, "editar": pode.editar },
+    Ok(json!({ "nome": q.nome, "usuario": q.usuario, "agora": agora(), "pode": { "conectar": pode.conectar, "editar": pode.editar, "servicos": pode.servicos },
         "empresas": empresas(&c, &pode)?, "computadores": computadores(&c, &pode, false)? }))
+}
+/// Quem gravou o pedido na rede não consegue ler, mas poderia mandar de novo.
+fn uma_vez(p: &Painel, unico: [u8; 32]) -> Result<(), Erro> {
+    let mut feitos = p.feitos.lock().unwrap();
+    if feitos.contains(&unico) { return erro("Pedido repetido."); }
+    if feitos.len() >= 10_000 { feitos.pop_front(); }
+    feitos.push_back(unico);
+    Ok(())
+}
+/// `mudar`: iniciar, parar ou reiniciar um serviço. Sem ele, só mostra a lista.
+fn tec_servicos(p: &Painel, token: &str, v: &Value, mudar: Option<[u8; 32]>) -> Result<Value, Erro> {
+    let c = p.banco.lock().unwrap();
+    let q = quem(&c, token, false)?;
+    let pode = pode(&c, q.id)?;
+    let id = texto(v, "id", 24);
+    let ve = c.query_row("SELECT 1 FROM computadores WHERE id=?1 AND empresa IS NOT NULL AND (?2 OR empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=?3))",
+        params![id, pode.todas, pode.perfil], |_| Ok(())).optional()?;
+    if ve.is_none() { return erro("Esse computador não está mais na sua lista."); }
+    let Some(unico) = mudar else { return ver_servicos(p, &c, &id) };
+    if !pode.servicos { return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite mexer em serviços.".into())); }
+    uma_vez(p, unico)?;
+    pedir_servico(p, &c, v, &q.nome)
 }
 /// Nome e empresa do computador, por quem tem essa permissão e só dentro das empresas que vê.
 fn tec_computador(p: &Painel, token: &str, v: &Value, unico: [u8; 32]) -> Result<Value, Erro> {
     let c = p.banco.lock().unwrap();
     let pode = pode(&c, quem(&c, token, false)?.id)?;
     if !pode.editar { return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite mudar o computador.".into())); }
-    // Quem gravou o pedido na rede não consegue ler, mas poderia mandar de novo.
-    let mut feitos = p.feitos.lock().unwrap();
-    if feitos.contains(&unico) { return erro("Pedido repetido."); }
-    if feitos.len() >= 10_000 { feitos.pop_front(); }
-    feitos.push_back(unico);
+    uma_vez(p, unico)?;
     let n = c.execute(
         "UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3 AND empresa IS NOT NULL AND EXISTS (SELECT 1 FROM empresas WHERE id=?2)
            AND (?4 OR (empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5) AND ?2 IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5)))",
@@ -444,9 +529,9 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
                 "usuario": l.get::<_, String>(2)?, "adm": l.get::<_, bool>(3)?, "ativo": l.get::<_, bool>(4)?, "visto": l.get::<_, Option<i64>>(5)?,
                 "perfil": l.get::<_, Option<i64>>(6)?, "codigo": l.get::<_, bool>(7)? })))?.collect::<Result<_, _>>()?;
             let mut b = c.prepare_cached(
-                "SELECT id, nome, conectar, editar, todas, (SELECT json_group_array(empresa) FROM perfil_empresas WHERE perfil=perfis.id) FROM perfis ORDER BY nome COLLATE NOCASE")?;
+                "SELECT id, nome, conectar, editar, todas, servicos, (SELECT json_group_array(empresa) FROM perfil_empresas WHERE perfil=perfis.id) FROM perfis ORDER BY nome COLLATE NOCASE")?;
             let perfis: Vec<Value> = b.query_map([], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?, "conectar": l.get::<_, bool>(2)?,
-                "editar": l.get::<_, bool>(3)?, "todas": l.get::<_, bool>(4)?, "empresas": serde_json::from_str::<Value>(&l.get::<_, String>(5)?).unwrap_or_default() })))?
+                "editar": l.get::<_, bool>(3)?, "todas": l.get::<_, bool>(4)?, "servicos": l.get::<_, bool>(5)?, "empresas": serde_json::from_str::<Value>(&l.get::<_, String>(6)?).unwrap_or_default() })))?
                 .collect::<Result<_, _>>()?;
             return ok(json!({ "eu": eu.id, "nome": eu.nome, "agora": agora(), "versao": env!("CARGO_PKG_VERSION"),
                 "empresas": empresas(&c, &TUDO)?, "computadores": computadores(&c, &TUDO, true)?, "usuarios": usuarios, "perfis": perfis }));
@@ -461,6 +546,22 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             let l: Vec<Value> = b.query_map([], |l| Ok(json!({ "computador": l.get::<_, String>(0)?, "nome": l.get::<_, String>(1)?,
                 "empresa": l.get::<_, Option<String>>(2)?, "tecnico": l.get::<_, String>(3)?, "tipo": l.get::<_, i64>(4)?,
                 "inicio": l.get::<_, i64>(5)?, "fim": l.get::<_, Option<i64>>(6)? })))?.collect::<Result<_, _>>()?;
+            return ok(json!(l));
+        }
+        "servicos" => {
+            let id = texto(v, "id", 24);
+            if c.query_row("SELECT 1 FROM computadores WHERE id=?1", [&id], |_| Ok(())).optional()?.is_none() { return erro("Esse computador não está mais no painel."); }
+            return ok(ver_servicos(p, &c, &id)?);
+        }
+        "servico" => return ok(pedir_servico(p, &c, v, &eu.nome)?),
+        "acoes" => {
+            vencer(p, &c, agora())?;
+            let mut b = c.prepare_cached(
+                "SELECT coalesce(nullif(c.apelido,''), nullif(c.nome,''), c.id), e.nome, x.quem, x.servico, x.fazer, x.inicio, x.fim, x.certo, x.resultado
+                 FROM acoes x JOIN computadores c ON c.id=x.computador LEFT JOIN empresas e ON e.id=c.empresa ORDER BY x.id DESC LIMIT 500")?;
+            let l: Vec<Value> = b.query_map([], |l| Ok(json!({ "nome": l.get::<_, String>(0)?, "empresa": l.get::<_, Option<String>>(1)?, "quem": l.get::<_, String>(2)?,
+                "servico": l.get::<_, String>(3)?, "fazer": l.get::<_, String>(4)?, "inicio": l.get::<_, i64>(5)?, "fim": l.get::<_, Option<i64>>(6)?,
+                "certo": l.get::<_, bool>(7)?, "resultado": l.get::<_, String>(8)? })))?.collect::<Result<_, _>>()?;
             return ok(json!(l));
         }
         "empresa" => {
@@ -491,7 +592,7 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
         "perfil" => {
             let nome = texto(v, "nome", 40);
             if nome.is_empty() { return erro("Escreva o nome do perfil."); }
-            let (conectar, editar, todas) = (v["conectar"] == true, v["editar"] == true, v["todas"] == true);
+            let (conectar, editar, servicos, todas) = (v["conectar"] == true, v["editar"] == true, v["servicos"] == true, v["todas"] == true);
             let marcadas: Vec<i64> = v["empresas"].as_array().map(|l| l.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
             if !todas && marcadas.is_empty() { return erro("Marque pelo menos uma empresa, ou \"Ver todas as empresas\"."); }
             // Se algo falhar no meio, nada muda.
@@ -499,13 +600,13 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             let aviso = |e| repetido(e, "Já existe um perfil com esse nome.");
             let id = match numero("id") {
                 Some(id) => {
-                    if x.execute("UPDATE perfis SET nome=?1, conectar=?2, editar=?3, todas=?4 WHERE id=?5", params![nome, conectar, editar, todas, id]).map_err(aviso)? == 0 {
+                    if x.execute("UPDATE perfis SET nome=?1, conectar=?2, editar=?3, todas=?4, servicos=?5 WHERE id=?6", params![nome, conectar, editar, todas, servicos, id]).map_err(aviso)? == 0 {
                         return erro("Esse perfil não existe mais.");
                     }
                     id
                 }
                 None => {
-                    x.execute("INSERT INTO perfis (nome, conectar, editar, todas) VALUES (?1,?2,?3,?4)", params![nome, conectar, editar, todas]).map_err(aviso)?;
+                    x.execute("INSERT INTO perfis (nome, conectar, editar, todas, servicos) VALUES (?1,?2,?3,?4,?5)", params![nome, conectar, editar, todas, servicos]).map_err(aviso)?;
                     x.last_insert_rowid()
                 }
             };
@@ -586,10 +687,12 @@ async fn arquivo(Path(nome): Path<String>) -> Response {
     ([(header::CONTENT_TYPE, tipo)], b).into_response()
 }
 async fn cabecalhos(r: axum::extract::Request, n: axum::middleware::Next) -> Response {
+    // Os ícones são pedidos a cada mudança da tela: sem guardar, piscam.
+    let guarda = if r.uri().path() == "/arquivos/icones.svg" { "private, max-age=600" } else { "no-store" };
     let mut r = n.run(r).await;
     for (k, v) in [
         ("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"),
-        ("x-content-type-options", "nosniff"), ("referrer-policy", "no-referrer"), ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"), ("referrer-policy", "no-referrer"), ("cache-control", guarda),
     ] { r.headers_mut().insert(k, HeaderValue::from_static(v)); }
     r
 }
@@ -614,6 +717,7 @@ fn rotas(p: Arc<Painel>) -> Router {
         .route("/api/sysinfo", post(dados))
         .route("/api/sysinfo_ver", post(|| async { "1" }))
         .route("/api/audit/{tipo}", post(conexao))
+        .route("/api/cliente", post(cliente).layer(DefaultBodyLimit::max(512 * 1024)))
         .route("/tec/pedido", post(tec))
         .route("/tec/{acao}", get(tec_antigo).post(tec_antigo))
         .route("/adm/{acao}", post(adm))
@@ -634,7 +738,7 @@ async fn main() {
         }
         return;
     }
-    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS), cofre: cofre::Cofre::novo(&banco), feitos: Default::default() });
+    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS), cofre: cofre::Cofre::novo(&banco), feitos: Default::default(), servicos: Default::default() });
     let (copia, nome) = (p.clone(), banco.clone());
     std::thread::spawn(move || loop {
         if let Err(e) = banco::copiar(&copia.banco.lock().unwrap(), &nome) { eprintln!("cópia do cadastro: {e}"); }

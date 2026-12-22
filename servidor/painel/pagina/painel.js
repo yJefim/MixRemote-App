@@ -9,7 +9,8 @@ const nomePc = (c) => c.apelido || c.nome || idBonito(c.id);
 
 let d = null; // dados do servidor
 let pagina = "geral", aba = null; // aba: empresa aberta em #empresas/12
-let busca = "", filtro = "todos", escolhido = null, historico = null, parte = "resumo";
+let busca = "", filtro = "todos", escolhido = null, historico = null, parte = "resumo", tipoHistorico = "conexoes";
+let servicos = null, buscaServico = ""; // { id, ...resposta do painel } do computador escolhido
 let abas = [];
 try { abas = JSON.parse(localStorage.getItem("abas")) ?? []; } catch {}
 function lerEndereco() {
@@ -149,7 +150,10 @@ function trocar(alvo, html) {
   const mesmo = !alvo.contains(el) ? "" : el.id ? `[id="${el.id}"]` : acao ? `[data-acao="${acao}"]${id ? `[data-id="${id}"]` : ""}` : `[href="${el.getAttribute("href")}"]`;
   const posicao = mesmo ? [...alvo.querySelectorAll(mesmo)].indexOf(el) : 0;
   const rolagem = alvo.onde === location.hash ? [...alvo.querySelectorAll(".overflow-x-auto")].map((x) => x.scrollLeft) : null;
+  const alturas = rolagem && Object.fromEntries([...alvo.querySelectorAll("[data-rola]")].map((x) => [x.dataset.rola, x.scrollTop]));
+  const letra = el.selectionStart ?? null;
   alvo.innerHTML = alvo.html = html;
+  if (alturas) alvo.querySelectorAll("[data-rola]").forEach((x) => (x.scrollTop = alturas[x.dataset.rola] ?? 0));
   alvo.onde = location.hash;
   const aberta = $("nav [aria-current]", alvo)?.parentElement;
   if (rolagem) alvo.querySelectorAll(".overflow-x-auto").forEach((x, i) => (x.scrollLeft = rolagem[i] ?? 0));
@@ -157,6 +161,7 @@ function trocar(alvo, html) {
   if (mesmo) {
     const iguais = alvo.querySelectorAll(mesmo);
     (iguais[posicao] ?? iguais[0] ?? $("nav [aria-current]", alvo))?.focus({ preventScroll: true });
+    if (letra !== null) document.activeElement.setSelectionRange?.(letra, letra);
   }
 }
 const topo = (titulo, texto, botoes = "") => `
@@ -222,8 +227,8 @@ function inspetor(c) {
   return `<aside id="detalhe" aria-label="Computador escolhido" class="xl:col-span-4 xl:sticky xl:top-20 scroll-mt-20 cartao p-xl flex flex-col gap-lg min-w-0">
     <header class="flex items-start justify-between gap-md pb-md border-b border-outline-variant"><div class="flex flex-col gap-xs min-w-0">
       <span class="rotulo !text-primary">Dispositivo</span><h2 class="font-headline text-headline-md break-words">${esc(nomePc(c))}</h2><span class="text-body-sm text-on-surface-variant">${esc(c.sistema.replace(/^[^/]* \/ /, "") || "Ainda não enviou os dados")}</span></div><span class="text-primary flex">${ic("dns")}</span></header>
-    <div class="flex -mt-md border-b border-outline-variant">${aba("resumo", "Resumo")}${aba("desempenho", "Desempenho")}</div>
-    ${parte === "desempenho" ? desempenho(c) : `<dl class="grid grid-cols-2 gap-md">${caixa("Endereço IP", c.ip)}${caixa("Último sinal", quando(c.visto))}${caixa("Empresa", empresaDe(c)?.nome ?? "Sem empresa", 1)}
+    <div class="flex -mt-md border-b border-outline-variant">${aba("resumo", "Resumo")}${aba("desempenho", "Desempenho")}${aba("servicos", "Serviços")}</div>
+    ${parte === "desempenho" ? desempenho(c) : parte === "servicos" ? telaServicos(c) : `<dl class="grid grid-cols-2 gap-md">${caixa("Endereço IP", c.ip)}${caixa("Último sinal", quando(c.visto))}${caixa("Empresa", empresaDe(c)?.nome ?? "Sem empresa", 1)}
       ${caixa("Nome no Windows", [c.nome, c.usuario].filter(Boolean).join(" · "), 1)}${caixa("Memória", c.memoria)}${caixa("Programa", c.versao)}
       ${c.tecnico !== null ? caixa("Técnico conectado", c.tecnico || "Sem identificação", 1) : ""}</dl>`}
     <footer class="flex flex-col gap-sm pt-md border-t border-outline-variant">
@@ -256,6 +261,41 @@ function desempenho(c) {
       ${x.volumes.map((v) => medida(`Unidade ${esc(v.letra)}:`, "", parte(v.total - v.livre, v.total), `${giga(v.livre)} livres de ${giga(v.total)}`)).join("") || '<span class="text-body-sm text-on-surface-variant">Sem unidade no Windows</span>'}</div>`).join('<hr class="border-outline-variant">') || texto("Nenhum disco informado."))}
   </div>`;
 }
+
+const FAZER = { iniciar: ["Iniciar", "iniciado"], parar: ["Parar", "parado"], reiniciar: ["Reiniciar", "reiniciado"] };
+const ESTADOS = { ligado: "selo-ok", parado: "selo-no", pausado: "selo-at", mudando: "selo-at" };
+function telaServicos(c) {
+  if (!c.ligado) return texto("O computador está desligado. Os serviços só aparecem com ele ligado.");
+  const s = servicos?.id === c.id ? servicos : null;
+  if (!s?.lista) return texto(s?.erro ? esc(s.erro) : s?.demora ? "O computador não respondeu. Atualize o MixRemote Cliente dele." : "Buscando os serviços. Pode levar até 20 segundos...");
+  const l = s.lista.filter((x) => `${x.titulo} ${x.nome}`.toLocaleLowerCase("pt-BR").includes(buscaServico.toLocaleLowerCase("pt-BR").trim()))
+    .sort((a, b) => (a.titulo || a.nome).localeCompare(b.titulo || b.nome, "pt-BR"));
+  const u = s.ultima, m = s.mudanca;
+  return `<div class="flex flex-col gap-md min-w-0">
+    ${m ? `<p role="status" class="bg-surface-container rounded p-md text-body-md break-words">${FAZER[m.fazer][0]} <strong>${esc(m.servico)}</strong>: ${m.entregue ? "o computador está executando..." : "esperando o computador receber..."}</p>`
+      : u && s.agora - u.inicio < 600 ? `<p role="status" class="rounded p-md text-body-md break-words ${u.certo ? "bg-surface-container-low" : "bg-error-container text-error"}">${FAZER[u.fazer][0]} <strong>${esc(u.servico)}</strong>: ${esc(u.resultado)}</p>` : ""}
+    <input id="busca-servico" type="search" value="${esc(buscaServico)}" aria-label="Buscar serviço" placeholder="Buscar serviço..." class="campo">
+    <span class="text-body-sm text-on-surface-variant">${plural(l.length, "serviço", "serviços")} · lista de ${s.agora - s.em < 60 ? "agora" : quando(s.em)}</span>
+    <ul data-rola="s-${esc(c.id)}" class="flex flex-col divide-y divide-outline-variant border border-outline-variant rounded max-h-96 overflow-y-auto">${l.map((x) => `
+      <li class="p-md flex flex-col gap-sm min-w-0"><div class="flex items-start justify-between gap-md"><span class="min-w-0 break-words text-title-sm">${esc(x.titulo || x.nome)}</span><span class="selo ${ESTADOS[x.estado] ?? "selo-at"}">${esc(x.estado)}</span></div>
+        <span class="text-body-sm text-on-surface-variant break-words">${[esc(x.nome), esc(x.inicio)].filter(Boolean).join(" · ")}</span>
+        ${x.essencial && x.estado === "ligado" ? '<span class="text-body-sm text-on-surface-variant">Essencial: não pode ser parado</span>'
+          : `<div class="flex gap-sm">${(x.estado === "ligado" ? ["reiniciar", "parar"] : ["iniciar"]).map((f) => `<button type="button" data-acao="servico-${f}" data-id="${esc(x.nome)}" ${m || x.estado === "mudando" ? "disabled" : ""} class="bt-p border border-outline-variant hover:bg-surface-container-low disabled:opacity-50">${FAZER[f][0]}</button>`).join("")}</div>`}</li>`).join("") || `<li class="p-md text-body-md">Nenhum serviço com esse nome.</li>`}</ul></div>`;
+}
+function perguntarServico(nome, fazer) {
+  const s = servicos.lista.find((x) => x.nome === nome), c = achar(d.computadores, servicos.id);
+  abrir(`${FAZER[fazer][0]} serviço`, `<input type="hidden" name="id" value="${esc(c.id)}"><input type="hidden" name="servico" value="${esc(nome)}"><input type="hidden" name="fazer" value="${fazer}">`
+    + texto(`${FAZER[fazer][0]} <strong>${esc(s?.titulo || nome)}</strong> em <strong>${esc(nomePc(c))}</strong>?${fazer === "iniciar" ? "" : " Os programas que usam esse serviço param de funcionar enquanto ele estiver parado, e os serviços que dependem dele também param. Avise quem está usando o computador."}`),
+    "servico", FAZER[fazer][0], fazer === "parar");
+}
+let pedindo = false;
+async function buscarServicos() {
+  const id = escolhido;
+  if (parte !== "servicos" || !d || !id || pedindo || document.hidden || $("#janela").open || !$("#detalhe") || !achar(d.computadores, id)?.ligado) return;
+  pedindo = true;
+  try { const r = await pedir("servicos", { id }); if (id === escolhido && d) { servicos = { id, ...r }; desenhar(); } } catch {} finally { pedindo = false; }
+}
+setInterval(buscarServicos, 2000);
 
 // ------------------------------------------------------------ outras telas
 const pcsDe = (e) => d.computadores.filter((c) => c.empresa === e.id);
@@ -307,19 +347,30 @@ function perfis() {
   return topo("Perfis de acesso", "O que cada grupo de técnicos vê e pode fazer. A mudança vale na hora.", botao) + (lista.length ? `
     <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-lg">${lista.map((p) => { const n = d.usuarios.filter((u) => u.perfil === p.id).length; return `
       <article class="cartao p-lg flex flex-col gap-md min-w-0"><header class="flex flex-col"><h2 class="text-title-md break-words">${esc(p.nome)}</h2><span class="text-body-sm text-on-surface-variant">${n ? plural(n, "técnico", "técnicos") : "Nenhum técnico"}</span></header>
-        <ul class="flex flex-col gap-xs text-body-md">${pode(true, "Ver computadores e desempenho")}${pode(p.conectar, "Conectar e enviar arquivos")}${pode(p.editar, "Mudar nome e empresa")}</ul>
+        <ul class="flex flex-col gap-xs text-body-md">${pode(true, "Ver computadores e desempenho")}${pode(p.conectar, "Conectar e enviar arquivos")}${pode(p.editar, "Mudar nome e empresa")}${pode(p.servicos, "Reiniciar serviços")}</ul>
         <p class="text-body-sm text-on-surface-variant break-words">${p.todas ? "Todas as empresas" : esc(d.empresas.filter((e) => p.empresas.includes(e.id)).map((e) => e.nome).join(", ")) || "Nenhuma empresa"}</p>
         <footer class="mt-auto flex justify-end gap-sm"><button type="button" id="ep-${p.id}" data-acao="editar-perfil" data-id="${p.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
           <button type="button" data-acao="apagar-perfil" data-id="${p.id}" class="bt-p text-error hover:bg-error-container">Apagar</button></footer></article>`; }).join("")}</section>` : vazio("Nenhum perfil encontrado.", d.perfis.length ? "" : botao));
 }
 const TIPOS = ["Tela", "Arquivos", "Túnel", "Câmera", "Terminal"];
 function telaHistorico() {
-  if (!historico) { pedir("historico").then((h) => { historico = h; desenhar(); }, avisarErro); return topo("Histórico", "Carregando..."); }
-  const lista = historico.filter((h) => casa(h.nome, h.empresa ?? "", h.tecnico));
-  return topo("Histórico", "As 500 conexões mais recentes. A tela do cliente não é gravada.") + (lista.length ? tabela(["Início", "Técnico", "Computador", "Tipo", "Duração"], lista.map((h) => `
+  const servico = tipoHistorico === "acoes";
+  const abas = `<div class="flex gap-sm">${[["conexoes", "Conexões"], ["acoes", "Serviços"]].map(([k, nome]) => `<button type="button" id="h-${k}" data-acao="tipo-historico" data-id="${k}" aria-pressed="${tipoHistorico === k}" class="bt-p ${tipoHistorico === k ? "bg-primary text-on-primary" : "bg-surface-container-lowest border border-outline-variant text-on-surface-variant hover:text-on-surface"}">${nome}</button>`).join("")}</div>`;
+  if (!historico) {
+    const pedido = tipoHistorico;
+    pedir(servico ? "acoes" : "historico").then((h) => { if (pedido === tipoHistorico) { historico = h; desenhar(); } }, avisarErro);
+    return topo("Histórico", "Carregando...") + abas;
+  }
+  const lista = historico.filter((h) => casa(h.nome, h.empresa ?? "", h.tecnico ?? h.quem, h.servico ?? ""));
+  const nada = vazio(historico.length ? "Nada encontrado com essa busca." : servico ? "Nenhum serviço mudado ainda." : "Nenhuma conexão registrada ainda.");
+  if (servico) return topo("Histórico", "As 500 mudanças de serviço mais recentes.") + abas + (lista.length ? tabela(["Quando", "Quem", "Computador", "Pedido", "Resultado"], lista.map((h) => `
+    <tr><td class="px-md py-md font-mono text-mono-md whitespace-nowrap">${hora(h.inicio)}</td><td class="px-md py-md text-title-sm">${esc(h.quem)}</td>
+    <td class="px-md py-md">${duas(esc(h.nome), esc(h.empresa ?? "Sem empresa"))}</td><td class="px-md py-md">${duas(FAZER[h.fazer]?.[0] ?? "", esc(h.servico))}</td>
+    <td class="px-md py-md text-body-md break-words">${h.fim ? `<span class="${h.certo ? "" : "text-error"}">${esc(h.resultado)}</span>` : '<span class="selo selo-az">Em andamento</span>'}</td></tr>`)) : nada);
+  return topo("Histórico", "As 500 conexões mais recentes. A tela do cliente não é gravada.") + abas + (lista.length ? tabela(["Início", "Técnico", "Computador", "Tipo", "Duração"], lista.map((h) => `
     <tr><td class="px-md py-md font-mono text-mono-md whitespace-nowrap">${hora(h.inicio)}</td><td class="px-md py-md text-title-sm">${esc(h.tecnico || "Sem identificação")}</td>
     <td class="px-md py-md">${duas(esc(h.nome), esc(h.empresa ?? "Sem empresa"))}</td><td class="px-md py-md text-body-md">${TIPOS[h.tipo] ?? "Outro"}</td>
-    <td class="px-md py-md text-body-md">${h.fim ? duracao(h.fim - h.inicio) : '<span class="selo selo-az">Em andamento</span>'}</td></tr>`)) : vazio(historico.length ? "Nenhuma conexão encontrada com essa busca." : "Nenhuma conexão registrada ainda."));
+    <td class="px-md py-md text-body-md">${h.fim ? duracao(h.fim - h.inicio) : '<span class="selo selo-az">Em andamento</span>'}</td></tr>`)) : nada);
 }
 
 // ------------------------------------------------------------ janelas
@@ -353,7 +404,7 @@ function janelaJuntar(e) {
 const marca = (nome, valor, sim, titulo, ajuda = "") => `<label class="flex items-start gap-sm text-body-md"><input type="checkbox" name="${nome}" value="${valor}" ${sim ? "checked" : ""} class="mt-[3px] rounded border-outline-variant text-primary focus:ring-primary"><span class="flex flex-col min-w-0 break-words">${titulo}${ajuda ? `<span class="text-body-sm text-on-surface-variant">${ajuda}</span>` : ""}</span></label>`;
 function janelaPerfil(p) {
   abrir(p ? "Editar perfil" : "Novo perfil", (p ? oculto(p.id) : "") + campo("nome", "Nome do perfil", p?.nome, 'required maxlength="40" autocomplete="off"')
-    + `<fieldset class="flex flex-col gap-sm"><legend class="text-label-lg mb-sm">O que pode fazer</legend>${marca("conectar", 1, p?.conectar ?? true, "Conectar e enviar arquivos", "Sem isso, o técnico só consulta. Quem souber o ID e a senha fixa ainda conecta por fora.")}${marca("editar", 1, p?.editar, "Mudar nome e empresa do computador")}</fieldset>
+    + `<fieldset class="flex flex-col gap-sm"><legend class="text-label-lg mb-sm">O que pode fazer</legend>${marca("conectar", 1, p?.conectar ?? true, "Conectar e enviar arquivos", "Sem isso, o técnico só consulta. Quem souber o ID e a senha fixa ainda conecta por fora.")}${marca("editar", 1, p?.editar, "Mudar nome e empresa do computador")}${marca("servicos", 1, p?.servicos, "Iniciar, parar e reiniciar serviços", "Parar o serviço errado pode derrubar o sistema do cliente. Todos veem a lista; só quem tem esta permissão muda.")}</fieldset>
     <fieldset class="flex flex-col gap-sm"><legend class="text-label-lg mb-sm">Empresas que vê</legend>${marca("todas", 1, p?.todas ?? true, "Todas as empresas", "Inclui as que forem cadastradas depois.")}
       ${d.empresas.length ? `<div class="flex flex-col gap-sm border border-outline-variant rounded p-md max-h-48 overflow-y-auto"><span class="text-body-sm text-on-surface-variant">Ou só estas:</span>${d.empresas.map((e) => marca("empresa", e.id, p?.empresas.includes(e.id), esc(e.nome))).join("")}</div>` : ""}</fieldset>`, "perfil", "Salvar");
 }
@@ -376,7 +427,9 @@ const ACOES = {
     escolhido = id; desenhar();
     if (innerWidth < 1280) $("#detalhe").scrollIntoView({ block: "nearest" }); // tela estreita: o detalhe fica abaixo da lista
   },
-  parte: (id) => { parte = id; desenhar(); },
+  parte: (id) => { parte = id; desenhar(); buscarServicos(); },
+  "servico-iniciar": (n) => perguntarServico(n, "iniciar"), "servico-parar": (n) => perguntarServico(n, "parar"), "servico-reiniciar": (n) => perguntarServico(n, "reiniciar"),
+  "tipo-historico": (id) => { tipoHistorico = id; historico = null; desenhar(); },
   "novo-perfil": () => janelaPerfil(), "editar-perfil": (id) => janelaPerfil(achar(d.perfis, id)),
   "apagar-perfil": (id) => abrir("Apagar perfil", oculto(id) + texto(`O perfil <strong>${esc(achar(d.perfis, id).nome)}</strong> deixa de existir. Só é possível apagar um perfil sem técnicos.`), "perfil-apagar", "Apagar perfil", 1),
   "nova-empresa": () => janelaEmpresa(), "editar-empresa": (id) => janelaEmpresa(achar(d.empresas, id)),
@@ -402,16 +455,19 @@ document.addEventListener("click", (ev) => {
   const r = ACOES[b.dataset.acao]?.(b.dataset.id);
   r?.catch?.(avisarErro);
 });
-document.addEventListener("input", (ev) => { if (ev.target.id === "busca") { busca = ev.target.value; desenhar(); } });
+document.addEventListener("input", (ev) => {
+  if (ev.target.id === "busca") { busca = ev.target.value; desenhar(); }
+  if (ev.target.id === "busca-servico") { buscaServico = ev.target.value; desenhar(); }
+});
 document.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target, envio = f.dataset.envio, v = Object.fromEntries(new FormData(f));
   const botao = $("button:not([type=button])", f), erro = $("[data-erro]", f);
-  if (envio.startsWith("computador") || envio === "encerrar") v.id = v.id.replace(/\s/g, ""); else if (v.id && envio !== "juntar") v.id = Number(v.id);
+  if (envio.startsWith("computador") || ["encerrar", "servico"].includes(envio)) v.id = v.id.replace(/\s/g, ""); else if (v.id && envio !== "juntar") v.id = Number(v.id);
   if (envio === "computador") { v.empresa = v.empresa ? Number(v.empresa) : null; v.novo = v.novo === "1"; }
   if (envio === "usuario") { v.ativo = v.ativo === "on"; v.perfil = v.perfil ? Number(v.perfil) : null; }
   if (envio === "perfil") {
-    for (const k of ["conectar", "editar", "todas"]) v[k] = k in v;
+    for (const k of ["conectar", "editar", "servicos", "todas"]) v[k] = k in v;
     v.empresas = new FormData(f).getAll("empresa").map(Number);
   }
   botao.disabled = true; erro.hidden = true;
@@ -431,7 +487,8 @@ document.addEventListener("submit", async (ev) => {
     } else await pedir(envio, v);
     $("#janela").close();
     await atualizar(true);
-    avisar({ encerrar: "Pedido enviado ao computador." }[envio] ?? "Salvo.");
+    if (envio === "servico") buscarServicos();
+    avisar({ encerrar: "Pedido enviado ao computador.", servico: "Pedido enviado ao computador." }[envio] ?? "Salvo.");
   } catch (e) {
     if (e) { erro.textContent = e.message; erro.hidden = false; }
   } finally { botao.disabled = false; }

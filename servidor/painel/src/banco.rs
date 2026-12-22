@@ -56,6 +56,18 @@ PRAGMA user_version=2;
 COMMIT;
 ";
 
+/// Beta 0.8.0. Só o perfil Supervisor já começa podendo mexer em serviços.
+const SERVICOS: &str = "
+BEGIN;
+ALTER TABLE perfis ADD COLUMN servicos INTEGER NOT NULL DEFAULT 0;
+UPDATE perfis SET servicos=1 WHERE nome='Supervisor';
+CREATE TABLE acoes (id INTEGER PRIMARY KEY, computador TEXT NOT NULL REFERENCES computadores(id) ON DELETE CASCADE,
+  quem TEXT NOT NULL, servico TEXT NOT NULL, fazer TEXT NOT NULL, inicio INTEGER NOT NULL, fim INTEGER, certo INTEGER NOT NULL DEFAULT 0, resultado TEXT NOT NULL DEFAULT '');
+CREATE INDEX acoes_inicio ON acoes(inicio);
+PRAGMA user_version=3;
+COMMIT;
+";
+
 pub fn abrir(caminho: &str) -> Result<Connection> {
     let c = Connection::open(caminho)?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
@@ -63,6 +75,9 @@ pub fn abrir(caminho: &str) -> Result<Connection> {
     let versao: i64 = c.query_row("PRAGMA user_version", [], |l| l.get(0))?;
     if versao < 1 { c.execute_batch(PERFIS)?; }
     if versao < 2 { c.execute_batch(CODIGO)?; }
+    if versao < 3 { c.execute_batch(SERVICOS)?; }
+    // O painel fechou no meio de um pedido: a memória dele se perdeu.
+    c.execute("UPDATE acoes SET fim=inicio, resultado='Sem resposta: o painel foi reiniciado.' WHERE fim IS NULL", [])?;
     Ok(c)
 }
 

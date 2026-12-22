@@ -1,6 +1,6 @@
 [package]
 name = "mixremote-painel"
-version = "0.7.0"
+version = "0.8.0"
 build = "build.rs"
 edition = "2021"
 license = "AGPL-3.0"

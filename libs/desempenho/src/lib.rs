@@ -18,7 +18,6 @@ fn essencial(servico: &str) -> bool {
         "bfe", "mpssvc", "windefend", "wdnissvc", "sense", "wscsvc", "securityhealthservice", "mdcoresvc", // proteção
         "dhcp", "dnscache", "nsi", "nlasvc", "netprofm", "wcmsvc", "wlansvc", "lanmanworkstation", // rede
     ];
-    // Serviços por usuário têm um sufixo, como "CDPUserSvc_3a1f2".
     LISTA.contains(&servico.to_lowercase().as_str())
 }
 

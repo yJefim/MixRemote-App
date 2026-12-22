@@ -2,6 +2,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'estilo.dart';
+import 'servicos.dart';
 
 enum Estado { online, sessao, offline, aguardando }
 
@@ -54,7 +55,7 @@ class DadosTecnico {
   final bool instalado, atualizar;
 
   /// Permissões do perfil. Quem confere de verdade é o painel; aqui só some o botão.
-  final bool podeConectar, podeEditar;
+  final bool podeConectar, podeEditar, podeServicos;
   final String versao;
   const DadosTecnico(
       {this.tecnico,
@@ -69,6 +70,7 @@ class DadosTecnico {
       this.atualizar = false,
       this.podeConectar = true,
       this.podeEditar = false,
+      this.podeServicos = false,
       this.versao = ''});
 }
 
@@ -76,6 +78,8 @@ class AcoesTecnico {
   final void Function(String id, {bool arquivos}) conectar;
   final void Function(String id) favoritar;
   final void Function(Pc pc) editar;
+  final Future<Map<String, dynamic>?> Function(String id) verServicos;
+  final Future<String?> Function(String id, String servico, String fazer) mudarServico;
 
   /// Empresas abertas em abas, para reabrir na próxima vez.
   final void Function(List<int>) guardarAbas;
@@ -84,6 +88,8 @@ class AcoesTecnico {
       {required this.conectar,
       required this.favoritar,
       required this.editar,
+      required this.verServicos,
+      required this.mudarServico,
       required this.guardarAbas,
       required this.entrar,
       required this.sair,
@@ -106,7 +112,9 @@ class _TelaTecnicoState extends State<TelaTecnico> {
   /// 'todos', 'recentes', 'favoritos' ou a empresa aberta, como 'e12'.
   String menu = 'todos', fixo = 'todos', filtro = 'todos', busca = '';
   String? escolhido;
-  bool desempenho = false;
+
+  /// 0: resumo; 1: desempenho; 2: serviços.
+  int parte = 0;
   late final List<int> abas = [...widget.abas];
   final _rolagem = ScrollController();
   final _chaves = <String, GlobalKey>{};
@@ -733,13 +741,24 @@ class _TelaTecnicoState extends State<TelaTecnico> {
           const SizedBox(height: 12),
           if (p.empresa != null)
             Row(children: [
-              _parte('Resumo', !desempenho, () => setState(() => desempenho = false)),
-              _parte('Desempenho', desempenho, () => setState(() => desempenho = true)),
+              _parte('Resumo', parte == 0, () => setState(() => parte = 0)),
+              _parte('Desempenho', parte == 1, () => setState(() => parte = 1)),
+              _parte('Serviços', parte == 2, () => setState(() => parte = 2)),
             ])
           else
             const Divider(height: 1, color: Mix.linha),
           const SizedBox(height: 16),
-          if (desempenho && p.empresa != null) _desempenho(p) else ...[
+          if (parte == 1 && p.empresa != null)
+            _desempenho(p)
+          else if (parte == 2 && p.empresa != null)
+            Servicos(
+                key: ValueKey(p.id),
+                id: p.id,
+                nome: p.nome,
+                podeMudar: d.podeServicos,
+                ver: a.verServicos,
+                mudar: a.mudarServico)
+          else ...[
           Row(children: [
             Expanded(child: caixa('ID', idBonito(p.id), mono: true)),
             const SizedBox(width: 12),
