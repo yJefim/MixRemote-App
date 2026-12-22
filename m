@@ -10,7 +10,7 @@ d=json.loads(t)["data"] if t else []
 d=[x for x in d if x.get("lifecycle-state") not in ("TERMINATED","TERMINATING")]
 print(d[0]["id"] if d else "")'; }
 
-[ -f ~/.ssh/$N ] || { mkdir -p ~/.ssh; ssh-keygen -q -t ed25519 -N '' -C $N -f ~/.ssh/$N; }
+[ -f ~/.ssh/$N ] || { mkdir -p ~/.ssh; ssh-keygen -q -t rsa -b 3072 -N "" -C $N -f ~/.ssh/$N; }
 
 V=$(oci network vcn list -c "$C" --display-name $N | um)
 if [ -z "$V" ]; then
