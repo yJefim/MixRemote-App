@@ -79,7 +79,9 @@ switch ($Etapa) {
     Write-Host "::add-mask::$senhaPainel"
     Painel 'criar' @{ nome = 'Administrador de teste'; usuario = 'teste'; senha = $senhaPainel } | Out-Null
     Esperar 'Cliente apareceu sozinho no painel' 60 { (Painel 'tudo').computadores | Where-Object { $_.id -eq $id -and $_.ligado } } | Out-Null
-    Conferir 'acesso direto por IP fechado no Cliente' (-not (Get-NetTCPConnection -State Listen -LocalPort 21118 -ErrorAction SilentlyContinue))
+    # O hbbs, nesta mesma máquina, também usa a 21118: vale só o que o Cliente abriu.
+    $portas = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' -and $_.OwningProcess -in (Get-Process MixRemoteCliente).Id }
+    Conferir "Cliente não abre porta para a rede ($($portas.LocalPort -join ', '))" (-not $portas)
     $medida = Esperar 'desempenho do computador no painel' 60 { ((Painel 'tudo').computadores | Where-Object { $_.id -eq $id -and $null -ne $_.desempenho.cpu.uso }).desempenho }
     $medida | ConvertTo-Json -Depth 6
     Conferir 'processador, memória e disco informados' ($medida.cpu.modelo -and $medida.memoria.total -gt 0 -and ($medida.discos.volumes | Where-Object letra -eq 'C'))
