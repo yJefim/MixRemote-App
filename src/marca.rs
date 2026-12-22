@@ -1,9 +1,9 @@
 //! Marca e configuração fixa do MixRemote. Aqui fica a diferença de comportamento em relação ao RustDesk.
 //! Chamado no começo de `load_custom_client`, antes de qualquer leitura de configuração.
 use base::config::keys;
-use hbb_common::config::{
+use hbb_common::{config::{
     keys::OPTION_DIRECT_SERVER, Config, APP_NAME, BUILTIN_SETTINGS, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS, HARD_SETTINGS, OVERWRITE_SETTINGS,
-};
+}, tokio};
 
 /// `tecnico` só inicia conexões; `cliente` só recebe.
 const VARIANTE: &str = env!("MIXREMOTE_VARIANTE", "defina MIXREMOTE_VARIANTE=tecnico ou cliente");
@@ -80,6 +80,7 @@ pub fn tem_servidor() -> bool {
 }
 
 /// Envia um pedido cifrado ao painel. Sem servidor próprio configurado, nada sai daqui.
+#[tokio::main(flavor = "current_thread")]
 pub async fn pedir_ao_painel(pedido: &str) -> hbb_common::ResultType<String> {
     use hbb_common::{anyhow::anyhow, base64::Engine as _};
     let base = crate::ui_interface::get_api_server();

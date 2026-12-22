@@ -1215,9 +1215,8 @@ pub fn main_get_api_server() -> String {
 }
 
 /// Pedido do MixRemote Técnico ao painel. Devolve `{"s": situação, "v": resposta}`, ou o motivo da falha.
-#[tokio::main(flavor = "current_thread")]
-pub async fn main_mix_pedir(pedido: String) -> String {
-    match crate::marca::pedir_ao_painel(&pedido).await {
+pub fn main_mix_pedir(pedido: String) -> String {
+    match crate::marca::pedir_ao_painel(&pedido) {
         Ok(x) => x,
         Err(e) => {
             log::warn!("painel: {e}");
