@@ -1,4 +1,5 @@
 // Tela inicial do MixRemote Técnico. Só desenha: os dados e as ações vêm de tecnico.dart.
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'estilo.dart';
 
@@ -96,6 +97,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
   String? escolhido;
   late final List<int> abas = [...widget.abas];
   final _rolagem = ScrollController();
+  final _chaves = <String, GlobalKey>{};
   DadosTecnico get d => widget.dados;
   AcoesTecnico get a => widget.acoes;
 
@@ -111,24 +113,35 @@ class _TelaTecnicoState extends State<TelaTecnico> {
           if (!abas.contains(id)) {
             abas.add(id);
             a.guardarAbas(abas);
-            // A aba nova fica no fim da linha.
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (_rolagem.hasClients) _rolagem.jumpTo(_rolagem.position.maxScrollExtent);
-            });
           }
         } else {
           fixo = chave;
         }
         menu = chave;
         filtro = 'todos';
+        _mostrarAba();
+      });
+
+  /// Com muitas abas, a aberta pode estar fora da parte visível da linha.
+  void _mostrarAba() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        final aba = _chaves[menu]?.currentContext?.findRenderObject();
+        if (aba == null || !_rolagem.hasClients) return;
+        for (final p in [ScrollPositionAlignmentPolicy.keepVisibleAtEnd, ScrollPositionAlignmentPolicy.keepVisibleAtStart]) {
+          _rolagem.position.ensureVisible(aba, alignmentPolicy: p);
+        }
       });
 
   void _fechar(int id) => setState(() {
-        final onde = abas.indexOf(id);
+        // A empresa que saiu da lista continua guardada, mas não tem aba na tela.
+        final naTela = abas.where((x) => d.empresas.any((e) => e.id == x)).toList();
+        final onde = naTela.indexOf(id);
+        naTela.remove(id);
         abas.remove(id);
         a.guardarAbas(abas);
-        if (menu == 'e$id') menu = abas.isEmpty ? fixo : 'e${abas[onde.clamp(0, abas.length - 1)]}';
+        if (menu != 'e$id') return;
+        menu = naTela.isEmpty ? fixo : 'e${naTela[onde.clamp(0, naTela.length - 1)]}';
         filtro = 'todos';
+        _mostrarAba();
       });
 
   List<Pc> _doMenu(String m) {
@@ -327,6 +340,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
       final ativa = menu == chave;
       final cor = ativa ? Mix.primaria : Mix.suave;
       return Material(
+          key: _chaves.putIfAbsent(chave, GlobalKey.new),
           color: ativa ? Mix.branco : Colors.transparent,
           child: InkWell(
               hoverColor: Mix.media,
@@ -363,18 +377,29 @@ class _TelaTecnicoState extends State<TelaTecnico> {
     }
 
     return Container(
+        width: double.infinity,
         height: 45,
         decoration: const BoxDecoration(color: Mix.baixa, border: Border(bottom: BorderSide(color: Mix.linha))),
-        child: Scrollbar(
-            controller: _rolagem,
-            thickness: 4,
-            child: ListView(controller: _rolagem, scrollDirection: Axis.horizontal, children: [
-              aba(fixo, _fixos[fixo]!, Icons.dashboard_outlined),
-              for (final id in abas)
-                for (final e in d.empresas.where((e) => e.id == id))
-                  aba('e$id', e.nome, Icons.domain,
-                      quantos: d.pcs.where((p) => p.empresa == id).length, fechar: () => _fechar(id)),
-            ])));
+        child: Listener(
+            // A roda do mouse só rola na vertical, e a linha é horizontal.
+            onPointerSignal: (e) {
+              if (e is! PointerScrollEvent || e.scrollDelta.dx != 0) return;
+              GestureBinding.instance.pointerSignalResolver
+                  .register(e, (_) => _rolagem.position.pointerScroll(e.scrollDelta.dy));
+            },
+            child: Scrollbar(
+                controller: _rolagem,
+                thickness: 4,
+                child: SingleChildScrollView(
+                    controller: _rolagem,
+                    scrollDirection: Axis.horizontal,
+                    child: Row(children: [
+                      aba(fixo, _fixos[fixo]!, Icons.dashboard_outlined),
+                      for (final id in abas)
+                        for (final e in d.empresas.where((e) => e.id == id))
+                          aba('e$id', e.nome, Icons.domain,
+                              quantos: d.pcs.where((p) => p.empresa == id).length, fechar: () => _fechar(id)),
+                    ])))));
   }
 
   /// Um cartão por empresa. Clicar abre a aba dela.
@@ -443,7 +468,8 @@ class _TelaTecnicoState extends State<TelaTecnico> {
       const SizedBox(height: 12),
       lista.isEmpty ? _vazio(base.isEmpty, termo) : _tabela(lista, pc, largo),
     ]);
-    return ListView(padding: const EdgeInsets.all(24), children: [
+    // Cada aba guarda a sua rolagem.
+    return ListView(key: PageStorageKey(menu), padding: const EdgeInsets.all(24), children: [
       Row(children: [
         Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -460,10 +486,12 @@ class _TelaTecnicoState extends State<TelaTecnico> {
         _indicadores(),
         const SizedBox(height: 24),
         if (d.empresas.isNotEmpty) ...[
-          const Rotulo('Empresas'),
-          const SizedBox(height: 12),
-          _cartoesDeEmpresa(termo),
-          const SizedBox(height: 24),
+          if (d.empresas.any((e) => e.nome.toLowerCase().contains(termo))) ...[
+            const Rotulo('Empresas'),
+            const SizedBox(height: 12),
+            _cartoesDeEmpresa(termo),
+            const SizedBox(height: 24),
+          ],
           const Rotulo('Todos os computadores'),
           const SizedBox(height: 12),
         ],
@@ -583,6 +611,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
   }
 
   Widget _tabela(List<Pc> lista, Pc? pc, bool largo) {
+    final naEmpresa = menu.startsWith('e');
     return Cartao(
         margem: EdgeInsets.zero,
         raio: 8,
@@ -599,12 +628,12 @@ class _TelaTecnicoState extends State<TelaTecnico> {
             Container(
                 color: Mix.baixa,
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
-                child: linha(const [
-                  Rotulo('Dispositivo'),
-                  Rotulo('Empresa / IP'),
-                  Rotulo('Status'),
-                  Rotulo('Último sinal'),
-                  Rotulo('Ação')
+                child: linha([
+                  const Rotulo('Dispositivo'),
+                  Rotulo(naEmpresa ? 'IP' : 'Empresa / IP'),
+                  const Rotulo('Status'),
+                  const Rotulo('Último sinal'),
+                  const Rotulo('Ação')
                 ])),
             for (final p in lista) ...[
               Container(height: 1, color: Mix.linha),
@@ -623,10 +652,11 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                             Padding(
                                 padding: const EdgeInsets.only(right: 12),
                                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                  Text(p.empresaNome.isEmpty ? 'Sem empresa' : p.empresaNome,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Mix.corpo(12)),
+                                  if (!naEmpresa)
+                                    Text(p.empresaNome.isEmpty ? 'Sem empresa' : p.empresaNome,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Mix.corpo(12)),
                                   Text(p.ip.isEmpty ? '—' : p.ip,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,

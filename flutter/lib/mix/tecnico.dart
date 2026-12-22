@@ -20,7 +20,7 @@ import 'estilo.dart';
 import 'janela.dart';
 import 'tela_tecnico.dart';
 
-const _token = 'mix-token', _lista = 'mix-lista', _abas = 'mix-abas';
+const _token = 'mix-token', _lista = 'mix-lista';
 
 class MixTecnico extends StatefulWidget {
   const MixTecnico({super.key});
@@ -157,6 +157,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
         _aviso = null;
       });
     } on _Recusado catch (e) {
+      if (token != _codigo) return;
       if (e.codigo == 401) {
         await _esquecer();
         _atualizarTela(() => _aviso = 'O seu acesso terminou. Entre de novo para ver as empresas.');
@@ -164,9 +165,12 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
         _atualizarTela(() => _aviso = 'O painel recusou o pedido. A lista pode estar desatualizada.');
       }
     } catch (_) {
+      if (token != _codigo) return;
       _atualizarTela(() => _aviso = 'Sem contato com o painel. A lista pode estar desatualizada.');
     } finally {
       _buscando = false;
+      // Quem entrou durante o pedido não espera a próxima volta do relógio.
+      if (token != _codigo) unawaited(_buscar());
     }
   }
 
@@ -189,7 +193,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
   }
 
   void _entrar() {
-    if ((_servidor ?? '').isEmpty) return _abrirRede();
+    if (_servidor == '') return _abrirRede();
     abrirJanela<void>(context, 'Entrar', (c) => _Entrada(aoEntrar: (usuario, senha) async {
           try {
             final v = await _pedir('entrar',
@@ -198,7 +202,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
             // É o nome que o cliente vê na janela de aviso.
             await bind.mainSetLocalOption(
                 key: 'user_info', value: jsonEncode({'name': v['usuario'], 'display_name': v['nome']}));
-            _atualizarTela(() => _painel = {'nome': v['nome'], 'empresas': [], 'computadores': []});
+            _atualizarTela(() => _painel = {'nome': v['nome'], 'usuario': v['usuario'], 'empresas': [], 'computadores': []});
             unawaited(_buscar());
             return null;
           } on _Recusado catch (e) {
@@ -285,8 +289,12 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
         versao: _versao);
   }
 
+  /// Cada técnico tem as suas abas, mesmo no mesmo computador.
+  String get _abas => 'mix-abas-${_painel?['usuario'] ?? ''}';
+
   @override
   Widget build(BuildContext context) => TelaTecnico(
+      key: ValueKey(_abas),
       dados: _dados(),
       abas: [
         for (final x in bind.mainGetLocalOption(key: _abas).split(','))

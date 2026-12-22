@@ -2,6 +2,7 @@
 // flutter test --update-goldens test/mix_telas_test.dart   grava as fotos em test/fotos/
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/mix/estilo.dart';
@@ -137,5 +138,132 @@ void main() {
       [3, 1],
       [3]
     ]);
+  });
+
+  Future<void> abrir(WidgetTester t, Size tamanho, Widget tela) async {
+    t.view.physicalSize = tamanho;
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(home: tela));
+  }
+
+  testWidgets('com muitas abas, a roda do mouse rola a linha e a aba aberta fica à vista', (t) async {
+    final empresas = [for (var i = 1; i <= 12; i++) Empresa(i, i.isEven ? 'E$i' : 'Empresa fictícia $i com nome comprido')];
+    await abrir(
+        t,
+        const Size(960, 1000),
+        TelaTecnico(
+            dados: DadosTecnico(tecnico: 'Lucas Mendes', empresas: empresas),
+            acoes: _acoesTecnico,
+            abas: [for (var i = 1; i <= 11; i++) i]));
+    final fechar = find.byTooltip('Fechar aba');
+    expect(t.getRect(fechar.last).left, greaterThan(960));
+    await t.sendEventToBinding(const PointerScrollEvent(position: Offset(600, 85), scrollDelta: Offset(0, 9000)));
+    await t.pumpAndSettle();
+    expect(t.getRect(fechar.last).right, lessThanOrEqualTo(960));
+    await t.tap(find.text(empresas.first.nome).first);
+    await t.pumpAndSettle();
+    expect(t.getRect(fechar.first).left, greaterThan(200));
+    await t.tap(find.text('E12').first);
+    await t.pumpAndSettle();
+    expect(fechar, findsNWidgets(12));
+    expect(t.getRect(fechar.last).right, lessThanOrEqualTo(960));
+  });
+
+  testWidgets('a empresa que saiu da lista fica guardada e não atrapalha ao fechar a aba', (t) async {
+    final guardadas = <List<int>>[];
+    final acoes = AcoesTecnico(
+        conectar: (_, {arquivos = false}) {},
+        favoritar: (_) {},
+        guardarAbas: (l) => guardadas.add([...l]),
+        entrar: () {},
+        sair: () {},
+        configurar: () {},
+        configurarServidor: () {},
+        instalar: () {},
+        porId: () {});
+    Widget tela(DadosTecnico d) => TelaTecnico(dados: d, acoes: acoes, abas: const [1, 99, 3]);
+    // A lista das empresas ainda não chegou.
+    await abrir(t, const Size(1320, 792), tela(const DadosTecnico(tecnico: 'Lucas Mendes')));
+    expect(guardadas, isEmpty);
+    await t.pumpWidget(MaterialApp(home: tela(_cheio)));
+    expect(find.byTooltip('Fechar aba'), findsNWidgets(2));
+    await t.tap(find.text('Clínica Modelo').first);
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Fechar aba').first);
+    await t.pumpAndSettle();
+    expect(find.text('Estação RH-03'), findsWidgets);
+    expect(find.text('Financeiro 04'), findsNothing);
+    expect(guardadas, [
+      [99, 3]
+    ]);
+  });
+
+  testWidgets('fechar outra aba não desfaz o filtro da aba aberta', (t) async {
+    await abrir(t, const Size(1320, 792), TelaTecnico(dados: _cheio, acoes: _acoesTecnico, abas: const [1, 3]));
+    await t.tap(find.text('Clínica Modelo').first);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Em sessão (1)'));
+    await t.pumpAndSettle();
+    expect(find.text('Financeiro 04'), findsNothing);
+    await t.tap(find.byTooltip('Fechar aba').last);
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Fechar aba'), findsOneWidget);
+    expect(find.text('Financeiro 04'), findsNothing);
+  });
+
+  testWidgets('a aba da empresa abre no começo e mostra só o IP na tabela', (t) async {
+    final pcs = [
+      for (var i = 0; i < 40; i++)
+        Pc(id: '${500000000 + i}', nome: 'Caixa $i', ip: '192.168.10.$i', empresa: 1, empresaNome: 'Clínica Modelo')
+    ];
+    await abrir(t, const Size(1320, 792),
+        TelaTecnico(dados: DadosTecnico(tecnico: 'Lucas Mendes', empresas: _cheio.empresas, pcs: pcs), acoes: _acoesTecnico));
+    expect(find.text('EMPRESA / IP'), findsOneWidget);
+    await t.dragFrom(const Offset(500, 600), const Offset(0, -500));
+    await t.pumpAndSettle();
+    expect(find.text('Conectar pelo ID'), findsNothing);
+    await t.tap(find.text('Clínica Modelo').first);
+    await t.pumpAndSettle();
+    expect(find.text('Conectar pelo ID'), findsOneWidget);
+    expect(find.text('IP'), findsOneWidget);
+    // Menu, aba, título e inspetor.
+    expect(find.text('Clínica Modelo'), findsNWidgets(4));
+  });
+
+  testWidgets('a busca que não acha empresa não deixa o título Empresas sozinho', (t) async {
+    await abrir(t, const Size(1320, 792), TelaTecnico(dados: _cheio, acoes: _acoesTecnico));
+    final titulos = find.text('EMPRESAS').evaluate().length;
+    await t.enterText(find.byType(TextField), 'financeiro');
+    await t.pumpAndSettle();
+    expect(find.text('EMPRESAS').evaluate().length, titulos - 1);
+    expect(find.text('Financeiro 04'), findsWidgets);
+  });
+
+  testWidgets('no Cliente, o teclado não para na caixa de marcar, que não responde', (t) async {
+    final mudadas = <String>[];
+    await abrir(
+        t,
+        tamanhoCliente,
+        TelaCliente(
+            dados: _id,
+            acoes: AcoesCliente(
+                copiar: () {},
+                novaSenha: () {},
+                senhaFixa: () {},
+                instalar: () {},
+                ligar: () {},
+                configurar: () {},
+                permitir: (k, _) => mudadas.add(k))));
+    for (var i = 0; i < 15; i++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pump();
+      final foco = FocusManager.instance.primaryFocus?.context;
+      expect(foco?.findAncestorWidgetOfExactType<Checkbox>(), isNull);
+      if (mudadas.isEmpty && foco?.findAncestorWidgetOfExactType<InkWell>() != null) {
+        await t.sendKeyEvent(LogicalKeyboardKey.space);
+      }
+    }
+    expect(mudadas, isNotEmpty);
   });
 }
