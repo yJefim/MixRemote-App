@@ -5106,22 +5106,13 @@ pub enum Data {
 
 pub async fn confirm_insecure_connection(
     interface: &impl Interface,
-    receiver: &mut UnboundedReceiver<Data>,
+    _receiver: &mut UnboundedReceiver<Data>,
 ) -> bool {
-    interface.msgbox(
-        "insecure-connection-nocancel-hasclose",
-        "Insecure Connection",
-        "conn-e2ee-unavailable-tip",
-        "",
+    // MixRemote: never continue. The peer could be an impostor that relays the password proof
+    // to the real computer, and the session would run in plaintext.
+    interface.on_error(
+        "Não foi possível confirmar que este é o computador certo. A conexão foi recusada para proteger a senha. Se o aviso se repetir, fale com o responsável pelo servidor.",
     );
-    while let Some(data) = receiver.recv().await {
-        match data {
-            Data::ContinueInsecureConnection => return true,
-            Data::RejectInsecureConnection => return false,
-            Data::Close => return false,
-            _ => {}
-        }
-    }
     false
 }
 

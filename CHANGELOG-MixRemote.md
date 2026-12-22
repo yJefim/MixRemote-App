@@ -7,6 +7,8 @@ Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 - **Perfis de acesso:** no painel, cada perfil define quais empresas o técnico vê, se ele conecta e se muda nome e empresa. O servidor confere a cada pedido. Quem já era técnico entra no perfil Técnico, que vê todas as empresas e conecta.
 - **Desempenho:** o detalhe do computador ganha uma aba com modelo e uso do processador, da memória e de cada disco, no painel e no Técnico. Precisa do MixRemote Cliente desta versão.
 - **Técnico:** quem tem permissão muda o nome e a empresa do computador na própria tela.
+- **Segurança do Cliente:** o painel não muda mais opções do programa; a atualização automática, que baixaria o RustDesk original, fica desligada; terminal, túnel, câmera, impressora e busca na rede ficam desligados; o acesso pelo IP, sem criptografia, fecha quando há servidor configurado.
+- **Segurança do Técnico:** a conexão é recusada quando não dá para confirmar o computador do outro lado; a lista do painel só aceita IDs; a senha do painel não sai sem servidor configurado.
 
 ## beta 0.5.1 (22/12/2026)
 

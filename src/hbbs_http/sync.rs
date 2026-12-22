@@ -272,7 +272,7 @@ async fn start_hbbs_sync_async() {
                                     SENDER.lock().unwrap().send(conns).ok();
                                 }
                         }
-                        if let Some(strategy) = rsp.remove("strategy") {
+                        if let Some(strategy) = rsp.remove("strategy").filter(|_| crate::marca::PAINEL_MUDA_OPCOES) {
                             if let Ok(strategy) = serde_json::from_value::<StrategyOptions>(strategy) {
                                 #[cfg(all(target_os = "linux", feature = "drm"))]
                                 let drm_capture_was_on = crate::platform::linux::drm_capture_enabled();

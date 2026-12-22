@@ -21,6 +21,7 @@ import 'janela.dart';
 import 'tela_tecnico.dart';
 
 const _token = 'mix-token', _lista = 'mix-lista';
+final _idValido = RegExp(r'^[A-Za-z0-9_-]{6,24}$');
 
 class MixTecnico extends StatefulWidget {
   const MixTecnico({super.key});
@@ -129,6 +130,8 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
   Future<dynamic> _pedir(String acao, {Map<String, dynamic>? corpo, String? token}) async {
     final base = await bind.mainGetApiServer();
     final uri = Uri.parse('$base/tec/$acao');
+    // Sem servidor configurado, o endereço padrão é o do RustDesk: a senha e o código não vão para lá.
+    if (uri.host.endsWith('rustdesk.com')) throw const SocketException('Sem servidor');
     final cab = {
       'Content-Type': 'application/json',
       if (token != null) 'Authorization': 'Bearer $token',
@@ -246,7 +249,8 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
     // Sem contato com o painel, ligado ou desligado vira palpite: mostra só o último sinal.
     final pcs = <Pc>[
       for (final c in (p?['computadores'] as List? ?? []))
-        Pc(
+        // Um IP ou "ID@outro servidor" levaria o técnico, sem aviso, para fora do nosso servidor.
+        if (_idValido.hasMatch('${c['id']}')) Pc(
             id: '${c['id']}',
             nome: [c['apelido'], c['nome'], idBonito('${c['id']}')].firstWhere((x) => '${x ?? ''}'.isNotEmpty),
             ip: '${c['ip'] ?? ''}',

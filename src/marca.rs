@@ -1,13 +1,18 @@
 //! Marca e configuração fixa do MixRemote. Aqui fica a diferença de comportamento em relação ao RustDesk.
 //! Chamado no começo de `load_custom_client`, antes de qualquer leitura de configuração.
 use base::config::keys;
-use hbb_common::config::{keys::OPTION_DIRECT_SERVER, APP_NAME, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS, HARD_SETTINGS, OVERWRITE_SETTINGS};
+use hbb_common::config::{
+    keys::OPTION_DIRECT_SERVER, Config, APP_NAME, BUILTIN_SETTINGS, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS, HARD_SETTINGS, OVERWRITE_SETTINGS,
+};
 
 /// `tecnico` só inicia conexões; `cliente` só recebe.
 const VARIANTE: &str = env!("MIXREMOTE_VARIANTE", "defina MIXREMOTE_VARIANTE=tecnico ou cliente");
 /// Servidor próprio. Sem ele, vale o que estiver em Configurações > Rede.
 const HBBS: Option<&str> = option_env!("MIXREMOTE_HBBS");
 const CHAVE_HBBS: Option<&str> = option_env!("MIXREMOTE_CHAVE_HBBS");
+/// O nosso painel não muda opções do Cliente. Como a resposta dele chega sem criptografia,
+/// quem se passasse por ele poderia afrouxar as permissões.
+pub const PAINEL_MUDA_OPCOES: bool = false;
 
 pub fn configurar() {
     let cliente = VARIANTE == "cliente";
@@ -37,11 +42,41 @@ pub fn configurar() {
     // As telas da Mix Solução são claras; o resto do programa acompanha.
     DEFAULT_LOCAL_SETTINGS.write().unwrap().insert("theme".to_owned(), "light".to_owned());
 
-    // Decisão da empresa: a tela do cliente não é gravada e o aviso de conexão não se esconde.
     let mut fixos = OVERWRITE_SETTINGS.write().unwrap();
-    for k in [keys::OPTION_ENABLE_RECORD_SESSION, keys::OPTION_ALLOW_AUTO_RECORD_INCOMING, "allow-hide-cm"] {
+    for k in [
+        // Decisão da empresa: a tela do cliente não é gravada e o aviso de conexão não se esconde.
+        keys::OPTION_ENABLE_RECORD_SESSION,
+        keys::OPTION_ALLOW_AUTO_RECORD_INCOMING,
+        "allow-hide-cm",
+        // Baixaria e executaria o RustDesk original.
+        keys::OPTION_ALLOW_AUTO_UPDATE,
+        // Fora do atendimento da Mix Solução: menos portas para quem descobrir uma senha.
+        keys::OPTION_ENABLE_TERMINAL,
+        keys::OPTION_ENABLE_TUNNEL,
+        keys::OPTION_ENABLE_CAMERA,
+        keys::OPTION_ENABLE_REMOTE_PRINTER,
+        // Responderia ID, nome e usuário do computador a qualquer um da rede.
+        keys::OPTION_ENABLE_LAN_DISCOVERY,
+    ] {
         fixos.insert(k.to_owned(), "N".to_owned());
     }
+    drop(fixos);
+    // O Técnico não oferece o que o Cliente recusa, nem deixa o cliente controlar o computador do técnico.
+    let mut internos = BUILTIN_SETTINGS.write().unwrap();
+    for k in [
+        keys::OPTION_HIDE_TOOLBAR_VIEW_CAMERA,
+        keys::OPTION_HIDE_TOOLBAR_TERMINAL,
+        keys::OPTION_HIDE_TOOLBAR_TCP_TUNNELING,
+        keys::OPTION_HIDE_TOOLBAR_SWITCH_SIDES,
+    ] {
+        internos.insert(k.to_owned(), "Y".to_owned());
+    }
+}
+
+/// O acesso pelo IP não tem criptografia: só vale enquanto não há servidor próprio.
+pub fn tem_servidor() -> bool {
+    let escolhido = Config::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER);
+    !crate::common::get_custom_rendezvous_server(escolhido).is_empty()
 }
 
 /// Processador, memória e discos, para o painel. Vazio no Técnico e quando não há medida nova.

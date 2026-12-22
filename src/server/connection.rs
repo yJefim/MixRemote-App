@@ -2874,7 +2874,8 @@ impl Connection<'_> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let access_mode = Config::get_option("access-mode");
-            if access_mode == "full" {
+            // MixRemote: "full" must not turn on what marca.rs fixed as off.
+            if access_mode == "full" && !crate::ui_interface::is_option_fixed(enable_prefix_option) {
                 return true;
             } else if access_mode == "view" {
                 return false;
@@ -2891,7 +2892,9 @@ impl Connection<'_> {
         control_permissions: &Option<ControlPermissions>,
     ) -> bool {
         use hbb_common::rendezvous_proto::control_permissions::Permission;
-        if let Some(control_permissions) = control_permissions {
+        // MixRemote: nor may a rendezvous message, which arrives unauthenticated over UDP.
+        let fixed = crate::ui_interface::is_option_fixed(enable_prefix_option);
+        if let Some(control_permissions) = control_permissions.as_ref().filter(|_| !fixed) {
             let permission = match enable_prefix_option {
                 keys::OPTION_ENABLE_KEYBOARD => Some(Permission::keyboard),
                 keys::OPTION_ENABLE_REMOTE_PRINTER => Some(Permission::remote_printer),
