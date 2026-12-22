@@ -10,6 +10,7 @@ function Conferir($nome, $certo) { if ($certo) { Write-Host "OK    $nome" } else
 function Esperar($nome, $segundos, [scriptblock]$teste) {
   $fim = (Get-Date).AddSeconds($segundos)
   while ((Get-Date) -lt $fim) { $r = & $teste; if ($r) { Write-Host "OK    $nome"; return $r }; Start-Sleep 2 }
+  try { Foto 'falha' } catch { Write-Host "Sem foto: $_" }
   throw "FALHOU: $nome"
 }
 # O programa é de janela: a saída só aparece redirecionada para arquivo.
@@ -50,9 +51,13 @@ switch ($Etapa) {
     Conferir 'regras do firewall' (@(Get-NetFirewallRule -DisplayName 'MixRemote Servidor*').Count -eq 4)
     $quem = (Get-Acl $dados).Access.IdentityReference.Value | Sort-Object -Unique
     Conferir "chave protegida ($($quem -join ', '))" (-not ($quem -match 'Users|Everyone'))
-    Stop-Process -Name hbbr -Force
-    Start-ScheduledTask -TaskName 'MixRemote Servidor hbbr'
-    Esperar 'hbbr volta a ligar' 20 { Get-Process hbbr -ErrorAction SilentlyContinue } | Out-Null
+    $velho = (Get-Process hbbr).Id
+    Stop-Process -Id $velho -Force
+    # O pedido é repetido: o Windows ignora o primeiro se ainda não percebeu que a tarefa parou.
+    Esperar 'hbbr volta a ligar' 30 {
+      Start-ScheduledTask -TaskName 'MixRemote Servidor hbbr' -ErrorAction SilentlyContinue
+      Get-Process hbbr -ErrorAction SilentlyContinue | Where-Object Id -ne $velho
+    } | Out-Null
   }
   'cliente' {
     $inst = (Get-Item 'servidor\prontos para instalar\MixRemoteCliente--*.exe').FullName
@@ -86,9 +91,6 @@ switch ($Etapa) {
   'tecnico' {
     $e = Get-Content $estado -Raw | ConvertFrom-Json
     Get-Process MixRemoteCliente | Where-Object MainWindowHandle -ne 0 | ForEach-Object { $_.CloseMainWindow() | Out-Null }
-    # O Cliente precisa voltar sozinho, com a mesma senha, quando o computador reinicia.
-    Restart-Service MixRemoteCliente -Force
-    Esperar 'Cliente volta depois de reiniciar o serviço' 60 { (Cliente '--get-id') -eq $e.id } | Out-Null
     Conferir 'cópia diária do cadastro' (Test-Path "$dados\copias\painel-*.db")
     $c = "$env:APPDATA\MixRemoteTecnico\config"
     New-Item -ItemType Directory $c -Force | Out-Null
@@ -99,25 +101,41 @@ switch ($Etapa) {
     $inst = (Get-Item 'servidor\prontos para instalar\MixRemoteTecnico--*.exe').FullName
     Start-Process $inst; Start-Sleep 30
     Foto 'tecnico'
-    $antes = Get-Date
     Start-Process $inst -ArgumentList '--connect', $e.id, '--password', $e.senha
     Start-Sleep 25
     Foto 'conectado'
-    $log = Get-ChildItem "$env:ProgramData", "$env:APPDATA", "$env:SystemRoot\ServiceProfiles\LocalService\AppData\Roaming" -Recurse -Filter '*.log' -ErrorAction SilentlyContinue |
-      Where-Object { $_.FullName -match 'MixRemoteCliente' -and $_.LastWriteTime -gt $antes }
-    $cm = Get-CimInstance Win32_Process -Filter "Name='MixRemoteCliente.exe'" | Where-Object CommandLine -match '--cm'
-    Conferir 'aviso de conexão aberto no Cliente' $cm
+    $cm = Esperar 'aviso de conexão aberto no Cliente' 30 { Get-CimInstance Win32_Process -Filter "Name='MixRemoteCliente.exe'" | Where-Object CommandLine -match '--cm' }
     Painel 'entrar' @{ usuario = 'teste'; senha = $e.painel } | Out-Null
-    $pc = (Painel 'tudo').computadores | Where-Object id -eq $e.id
-    Conferir "painel mostra o técnico conectado ($($pc.tecnico))" ($pc.tecnico -eq 'Lucas Teste')
-    # Tira o Técnico da frente para fotografar a janela de aviso do Cliente.
-    $janela = Add-Type -Name Janela -PassThru -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l); public delegate bool P(IntPtr h, IntPtr l); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint id); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h); public static void Minimizar(uint q) { EnumWindows((h, l) => { uint id; GetWindowThreadProcessId(h, out id); if (id == q && IsWindowVisible(h)) ShowWindow(h, 6); return true; }, IntPtr.Zero); }'
-    Get-Process MixRemoteTecnico -ErrorAction SilentlyContinue | ForEach-Object { ($janela | Where-Object Name -eq 'Janela')::Minimizar($_.Id) }
+    function Computador { (Painel 'tudo').computadores | Where-Object id -eq $e.id }
+    Esperar 'painel mostra o técnico conectado' 30 { (Computador).tecnico -eq 'Lucas Teste' } | Out-Null
+    # Tira o Técnico da frente e reabre a janela de aviso do Cliente, que se minimiza sozinha em 3 segundos.
+    $janela = Add-Type -Name Janela -PassThru -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l); public delegate bool P(IntPtr h, IntPtr l); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint id); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h); public static void Mudar(uint q, int n) { EnumWindows((h, l) => { uint id; GetWindowThreadProcessId(h, out id); if (id == q && IsWindowVisible(h)) ShowWindow(h, n); return true; }, IntPtr.Zero); }' | Where-Object Name -eq 'Janela'
+    Get-Process MixRemoteTecnico -ErrorAction SilentlyContinue | ForEach-Object { $janela::Mudar($_.Id, 6) }
+    $cm | ForEach-Object { $janela::Mudar($_.ProcessId, 9) }
     Start-Sleep 4
     Foto 'aviso'
+    # O serviço reinicia no meio do atendimento. O Técnico é fechado com ele parado: a janela aberta
+    # tentaria voltar sozinha e se misturaria com a conexão nova.
+    function FecharTecnico { Get-Process MixRemoteTecnico -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 3 }
+    Stop-Service MixRemoteCliente -Force
+    FecharTecnico
+    Start-Service MixRemoteCliente
+    # "Ligado" ainda vale por 50 segundos depois do último aviso: só conta um aviso novo.
+    $volta = (Painel 'tudo').agora
+    Esperar 'Cliente volta ligado ao painel depois de reiniciar o serviço' 90 { $p = Computador; $p.ligado -and $p.visto -gt $volta -and -not $p.tecnico } | Out-Null
+    Start-Process $inst -ArgumentList '--connect', $e.id, '--password', $e.senha
+    Esperar 'Técnico conecta de novo com a mesma senha fixa' 90 { (Computador).tecnico -eq 'Lucas Teste' } | Out-Null
     Painel 'encerrar' @{ id = $e.id } | Out-Null
-    Esperar 'painel encerra a sessão' 40 { $null -eq ((Painel 'tudo').computadores | Where-Object id -eq $e.id).tecnico } | Out-Null
+    Esperar 'painel encerra a sessão' 40 { $null -eq (Computador).tecnico } | Out-Null
     Foto 'encerrado'
+    # Tipo 1 no histórico: sessão de arquivos, registrada pelo Cliente só depois de aceitar a senha.
+    FecharTecnico
+    Start-Process $inst -ArgumentList '--file-transfer', $e.id, '--password', $e.senha
+    $arquivos = { (Painel 'historico') | Where-Object { $_.computador -eq $e.id -and $_.tipo -eq 1 -and $_.tecnico -eq 'Lucas Teste' -and -not $_.fim } }
+    Esperar 'sessão de arquivos abre (nenhum arquivo é copiado neste teste)' 90 $arquivos | Out-Null
+    Start-Sleep 15
+    Foto 'arquivos'
+    Conferir 'sessão de arquivos continua aberta (nenhum arquivo é copiado neste teste)' (& $arquivos)
   }
   'remover' {
     $antes = (Get-Content "$dados\id_ed25519.pub" -Raw)
