@@ -1,0 +1,24 @@
+# Confere em um Windows de verdade a leitura de processador, memória e discos.
+name: Desempenho
+
+on:
+  push:
+    branches: [main, testes]
+    paths: ["libs/desempenho/**", ".github/workflows/desempenho.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  testar:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      # Fora da pasta do projeto, para não baixar as dependências do RustDesk.
+      - run: |
+          Copy-Item libs/desempenho $env:RUNNER_TEMP/desempenho -Recurse
+          Set-Location $env:RUNNER_TEMP/desempenho
+          cargo test -- --nocapture
