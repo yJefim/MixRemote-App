@@ -18,6 +18,7 @@ O painel abre em `http://localhost:21114`, no próprio computador. O primeiro ac
 ## Cópia de segurança e senha esquecida
 
 - Todo dia o painel guarda uma cópia do cadastro em `C:\ProgramData\MixRemote Servidor\copias` e mantém as 14 mais novas. Elas ficam no mesmo disco: copie a pasta para outro lugar de vez em quando.
+- As cópias têm dados dos clientes e as senhas embaralhadas do administrador e dos técnicos. Guarde em um local protegido, de preferência com criptografia, e não mande por e-mail nem por mensagem. As entradas abertas não vão na cópia: depois de voltar uma, todos entram de novo.
 - Para voltar uma cópia: em um terminal aberto como administrador, `instalar.bat -Remover`; troque o `painel.db` pela cópia (apague também `painel.db-wal` e `painel.db-shm`) e instale de novo.
 - Esqueceu a senha do administrador: abra `nova-senha.bat` no computador do servidor. Ele mostra uma senha nova.
 
@@ -27,14 +28,14 @@ O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a m
 
 - `POST /api/heartbeat`: o Cliente avisa a cada 15 segundos que está ligado (a cada 3 durante uma conexão). A resposta pode pedir para encerrar as conexões.
 - `POST /api/sysinfo`: nome do computador, usuário, Windows, memória e versão.
-- `POST /api/audit/conn`: início e fim de cada conexão.
+- `POST /api/audit/conn`: início e fim de cada conexão. Só registra computador que já tem empresa, até 20 conexões abertas ao mesmo tempo e 500 por dia em cada um.
 - `/tec/entrar`, `/tec/lista`, `/tec/sair`: usados pelo MixRemote Técnico.
 - `/adm/*`: usados pela página do painel. Respondem só a este computador.
 
 ## Segurança
 
 - Senhas guardadas com Argon2id; os códigos de entrada ficam no banco só como resumo.
-- Cinco erros de senha bloqueiam por 15 minutos.
+- Cinco erros de senha bloqueiam por 15 minutos. O painel confere no máximo duas senhas ao mesmo tempo.
 - O primeiro aviso de um computador fixa o identificador dele: outro programa não assume o lugar.
 - Computador novo fica sem empresa e não aparece para os técnicos até o administrador escolher.
 - **Limite atual:** a porta 21114 não usa criptografia. Por isso o firewall só a libera na rede local. Antes de abrir para a internet, é preciso colocar HTTPS.

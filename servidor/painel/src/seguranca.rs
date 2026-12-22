@@ -29,17 +29,16 @@ pub struct Tentativas(Mutex<HashMap<String, (u32, i64)>>);
 const PRAZO: i64 = 15 * 60;
 
 impl Tentativas {
-    pub fn bloqueado(&self, chaves: &[String], agora: i64) -> bool {
-        let m = self.0.lock().unwrap();
-        chaves.iter().any(|c| m.get(c).is_some_and(|(n, ate)| *n >= 5 && *ate > agora))
-    }
-    pub fn errou(&self, chaves: &[String], agora: i64) {
+    /// Conta a tentativa antes de conferir a senha: pedidos ao mesmo tempo não passam do limite. `false`: bloqueado.
+    pub fn tentar(&self, chaves: &[String], agora: i64) -> bool {
         let mut m = self.0.lock().unwrap();
         m.retain(|_, (_, ate)| *ate > agora);
+        if chaves.iter().any(|c| m.get(c).is_some_and(|(n, _)| *n >= 5)) { return false; }
         for c in chaves {
             let e = m.entry(c.clone()).or_insert((0, 0));
             *e = (e.0 + 1, agora + PRAZO);
         }
+        true
     }
     pub fn acertou(&self, chaves: &[String]) {
         let mut m = self.0.lock().unwrap();

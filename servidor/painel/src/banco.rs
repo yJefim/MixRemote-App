@@ -44,6 +44,7 @@ pub fn copiar(c: &Connection, banco: &str) -> Result<(), String> {
     let parcial = pasta.join("em-andamento.tmp");
     if parcial.exists() { std::fs::remove_file(&parcial).map_err(|e| falha(&e))?; }
     c.execute("VACUUM INTO ?1", [parcial.to_string_lossy()]).map_err(|e| falha(&e))?;
+    sem_entradas(&parcial).map_err(|e| falha(&e))?;
     std::fs::rename(&parcial, &destino).map_err(|e| falha(&e))?;
     let mut copias: Vec<_> = std::fs::read_dir(&pasta).map_err(|e| falha(&e))?.flatten().map(|x| x.path())
         .filter(|p| p.file_name().is_some_and(|n| copia_do_dia(&n.to_string_lossy()))).collect();
@@ -51,6 +52,13 @@ pub fn copiar(c: &Connection, banco: &str) -> Result<(), String> {
     copias.sort_by_key(|p| (*p <= destino, p.clone()));
     for antiga in copias.iter().rev().skip(14) { std::fs::remove_file(antiga).map_err(|e| falha(&e))?; }
     Ok(())
+}
+
+/// Quem estava dentro no dia da cópia não volta a estar quando ela for usada.
+fn sem_entradas(copia: &std::path::Path) -> Result<()> {
+    let c = Connection::open(copia)?;
+    c.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA secure_delete=ON; DELETE FROM entradas;")?;
+    c.close().map_err(|(_, e)| e)
 }
 
 /// `painel-AAAA-MM-DD.db`. Outro arquivo na pasta não é nosso e não é apagado.

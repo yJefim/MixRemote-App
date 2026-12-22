@@ -4,16 +4,16 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PORTA = 21914, pasta = mkdtempSync(join(tmpdir(), "painel-"));
 const exe = process.env.PAINEL ?? `target/debug/mixremote-painel${process.platform === "win32" ? ".exe" : ""}`;
 let programa, cookie = "";
-function pedir(metodo, caminho, corpo, cab = {}) {
+function pedir(metodo, caminho, corpo, cab = {}, porta = PORTA) {
   return new Promise((ok, falha) => {
-    const r = http.request({ host: "127.0.0.1", port: PORTA, method: metodo, path: caminho, headers: { host: `localhost:${PORTA}`, ...cab } }, (x) => {
+    const r = http.request({ host: "127.0.0.1", port: porta, method: metodo, path: caminho, headers: { host: `localhost:${PORTA}`, ...cab } }, (x) => {
       let t = ""; x.on("data", (p) => (t += p)); x.on("end", () => { let j; try { j = JSON.parse(t); } catch {} ok({ s: x.statusCode, t, j, h: x.headers }); });
     });
     r.on("error", falha); r.end(corpo === undefined ? undefined : typeof corpo === "string" ? corpo : JSON.stringify(corpo));
@@ -135,10 +135,52 @@ test("salvar algo que outra janela apagou avisa, em vez de dizer que salvou", as
   assert.match((await adm("usuario", { id: 999, nome: "Sumiu", usuario: "sumiu" })).j.erro, /não existe mais/);
 });
 
+test("a cópia do dia não leva as entradas abertas", async () => {
+  const copias = join(pasta, "copias"), copia = join(pasta, "volta.db");
+  const usar = async (arquivo, fazer) => {
+    const p = spawn(exe, [arquivo, String(PORTA + 1)], { stdio: "inherit" }), fim = new Promise((r) => p.on("exit", r));
+    try { for (let i = 0; i < 50; i++) { const r = await fazer().catch(() => null); if (r) return r; await new Promise((r) => setTimeout(r, 100)); } }
+    finally { p.kill(); await fim; }
+  };
+  const [dia] = readdirSync(copias);
+  rmSync(join(copias, dia));
+  await usar(join(pasta, "p.db"), async () => readdirSync(copias).includes(dia));
+  assert.deepEqual(readdirSync(copias), [dia]);
+  copyFileSync(join(copias, dia), copia);
+  assert.ok((await adm("estado")).j.nome, "no painel, a entrada continua valendo");
+  const e = await usar(copia, () => pedir("POST", "/adm/estado", undefined, { "x-mixremote": "1", cookie, host: "localhost" }, PORTA + 1));
+  assert.deepEqual(e.j, { primeira: false, nome: null });
+});
+
+test("conexões: só de computador com empresa, 20 abertas e 500 por dia", async () => {
+  const pc = { id: "222333444", uuid: "dXVpZC0y" }, peer = ["111", "PC-TESTE"];
+  const abrir = (n) => api("audit/conn", { ...pc, conn_id: n, peer, type: 0 }), fechar = (n) => api("audit/conn", { ...pc, conn_id: n, action: "close" });
+  const dele = async () => (await adm("historico")).j.filter((h) => h.computador === pc.id);
+  await api("sysinfo", { ...pc, hostname: "CAIXA-09" });
+  await abrir(1);
+  assert.equal((await dele()).length, 0, "sem empresa não registra");
+  await adm("empresa", { nome: "Mercado Exemplo" });
+  await adm("computador", { id: pc.id, apelido: "", empresa: (await adm("tudo")).j.empresas[0].id });
+  for (let n = 1; n <= 25; n++) assert.equal((await abrir(n)).t, "");
+  assert.equal((await dele()).length, 20);
+  for (let n = 1; n <= 20; n++) await fechar(n);
+  assert.ok((await dele()).every((h) => h.fim));
+  const sessao = async () => (await adm("tudo")).j.computadores.find((c) => c.id === pc.id).tecnico;
+  for (let n = 21; n <= 499; n++) { await abrir(n); await fechar(n); }
+  await abrir(500); assert.equal(await sessao(), "PC-TESTE"); await fechar(500);
+  await abrir(501); assert.equal(await sessao(), null, "a de número 501 não entra");
+});
+
 test("a senha esquecida do administrador pode ser trocada no computador do servidor", async () => {
   const r = spawnSync(exe, [join(pasta, "p.db"), "nova-senha"], { encoding: "utf8" });
   const senha = /Nova senha: (\w{14})/.exec(r.stdout)[1];
   assert.equal((await adm("tudo")).s, 401, "quem estava dentro sai");
   assert.equal((await adm("entrar", { usuario: "ana", senha: SENHA })).s, 401);
   assert.equal((await adm("entrar", { usuario: "ana", senha })).s, 200);
+});
+
+test("tentativas ao mesmo tempo não passam do limite", async () => {
+  const r = await Promise.all(Array.from({ length: 60 }, () => adm("entrar", { usuario: "ana", senha: "x" })));
+  assert.equal(r.filter((x) => x.s === 401).length, 5);
+  assert.equal(r.filter((x) => x.s === 429).length, 55);
 });
