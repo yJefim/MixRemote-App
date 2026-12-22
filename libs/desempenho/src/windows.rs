@@ -12,7 +12,7 @@ use windows::{
             Ioctl::{
                 PropertyStandardQuery, StorageDeviceProperty, StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR,
                 DISK_GEOMETRY_EX, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_STORAGE_QUERY_PROPERTY,
-                IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY,
+                STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY,
                 VOLUME_DISK_EXTENTS,
             },
             SystemInformation::{GetSystemFirmwareTable, GlobalMemoryStatusEx, FIRMWARE_TABLE_PROVIDER, MEMORYSTATUSEX},
@@ -23,6 +23,8 @@ use windows::{
 };
 
 const DISCO_FIXO: u32 = 3;
+/// Não vem na biblioteca `windows`.
+const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 const BARRAMENTO_USB: i32 = 7;
 const BARRAMENTO_NVME: i32 = 17;
 
