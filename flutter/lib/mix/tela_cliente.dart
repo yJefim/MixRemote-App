@@ -224,14 +224,16 @@ class TelaCliente extends StatelessWidget {
                         child: Row(children: [
                           const SizedBox(width: 12),
                           Expanded(child: Text(nome, style: Mix.corpo(14))),
-                          IgnorePointer(
-                              child: Checkbox(
-                                  value: d.permissoes[k] ?? true,
-                                  onChanged: (_) {},
-                                  activeColor: Mix.primaria,
-                                  visualDensity: VisualDensity.compact,
-                                  side: const BorderSide(color: Mix.linha),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)))),
+                          // Pelo teclado, quem recebe o foco e a barra de espaço é a linha.
+                          ExcludeFocus(
+                              child: IgnorePointer(
+                                  child: Checkbox(
+                                      value: d.permissoes[k] ?? true,
+                                      onChanged: (_) {},
+                                      activeColor: Mix.primaria,
+                                      visualDensity: VisualDensity.compact,
+                                      side: const BorderSide(color: Mix.linha),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4))))),
                           const SizedBox(width: 4),
                         ]))))),
       if (d.aviso != null) Text(d.aviso!, style: Mix.corpo(12, cor: Mix.erro)),
