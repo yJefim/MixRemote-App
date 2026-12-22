@@ -1,14 +1,16 @@
 // Ligação das telas do MixRemote com o lado Rust (src/mixremote.rs).
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Uint32, Uint32Pointer, nullptr;
 import 'dart:io';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
+import 'package:win32/win32.dart' as win32;
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
@@ -130,7 +132,10 @@ void mixVigiarAviso() {
       if (await windowManager.getOpacity() != 1) {
         await windowManager.setOpacity(1);
       }
-      await windowManager.setAlwaysOnTop(true);
+      if (!await windowManager.isAlwaysOnTop()) {
+        await windowManager.setAlwaysOnTop(true);
+      }
+      _trazerAvisoSemFoco();
       final janela = await windowManager.getBounds(ignoreDevicePixelRatio: true);
       final telas = await window_size.getScreenList();
       final visivel = telas.any((t) =>
@@ -145,4 +150,27 @@ void mixVigiarAviso() {
       ocupado = false;
     }
   });
+}
+
+/// `setAlwaysOnTop` ativa a janela: repetido a cada segundo, tiraria o foco de quem está digitando.
+void _trazerAvisoSemFoco() {
+  if (!isWindows) return;
+  const naFrente = -1; // HWND_TOPMOST
+  const semMoverNemAtivar = 0x0001 | 0x0002 | 0x0010; // NOSIZE | NOMOVE | NOACTIVATE
+  // Classe definida em windows/runner/win32_window.cpp; o título muda durante o acesso.
+  final classe = 'FLUTTER_RUNNER_WIN32_WINDOW'.toNativeUtf16();
+  final processo = calloc<Uint32>();
+  try {
+    var janela = 0;
+    while ((janela = win32.FindWindowEx(0, janela, classe, nullptr)) != 0) {
+      win32.GetWindowThreadProcessId(janela, processo);
+      if (processo.value == pid) {
+        win32.SetWindowPos(janela, naFrente, 0, 0, 0, 0, semMoverNemAtivar);
+        break;
+      }
+    }
+  } finally {
+    malloc.free(classe);
+    calloc.free(processo);
+  }
 }

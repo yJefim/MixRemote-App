@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
-import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
@@ -302,7 +301,11 @@ class _ClienteState extends State<_Cliente> {
     await mixRevogar();
     // Uma nova ativação pede o aceite outra vez.
     await mixGuardarAceite(false);
-    if (mounted) setState(() => (_aceito, _verTermo) = (false, false));
+    if (!mounted) return;
+    setState(() {
+      _aceito = false;
+      _verTermo = false;
+    });
   }
 
   @override

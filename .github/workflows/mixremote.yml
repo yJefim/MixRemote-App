@@ -15,8 +15,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: mixremote-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: mixremote-${{ github.ref }}
+  # Um envio novo substitui o anterior; a geração de uma versão (tag) nunca é interrompida.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   RUST_VERSION: "1.75"
@@ -312,6 +313,15 @@ jobs:
         with:
           name: x86_64-pc-windows-msvc
 
+      # Só na prova: o programa entregue é compilado do zero, sem reaproveitar cache.
+      - name: Dependências Rust já compiladas
+        if: needs.conferir.outputs.prova != ''
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          shared-key: prova-windows
+          cache-on-failure: true
+          save-if: ${{ matrix.variante == 'cliente' }}
+
       - name: Dependências do vcpkg
         shell: bash
         env:
@@ -329,11 +339,15 @@ jobs:
         with:
           name: x86_64-pc-windows-msvc
 
-      - name: Gerar o programa
+      - name: Compilar o Rust
         shell: bash
         run: |
           recursos=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features | tr -d '\r')
           cargo build --locked --features "$recursos" --lib --release
+
+      - name: Compilar o Flutter e juntar os arquivos
+        shell: bash
+        run: |
           (cd flutter && flutter build windows --release --dart-define=MIXREMOTE_VARIANTE="$MIXREMOTE_VARIANTE")
           mv flutter/build/windows/x64/runner/Release programa
           cp target/release/deps/dylib_virtual_display.dll programa/
