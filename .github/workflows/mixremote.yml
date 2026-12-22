@@ -160,7 +160,10 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Correção do menu do Flutter
-        run: git -C "$FLUTTER_ROOT" apply "$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+        # O Flutter guardado em cache já pode vir com a correção.
+        run: |
+          correcao="$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          git -C "$FLUTTER_ROOT" apply --reverse --check "$correcao" 2>/dev/null || git -C "$FLUTTER_ROOT" apply "$correcao"
       - name: Pacotes do Flutter
         working-directory: flutter
         run: for i in 1 2 3; do flutter pub get --enforce-lockfile && exit 0; sleep 10; done; exit 1
