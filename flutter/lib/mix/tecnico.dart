@@ -11,7 +11,6 @@ import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
-import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
@@ -128,20 +127,13 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
   }
 
   Future<dynamic> _pedir(String acao, {Map<String, dynamic>? corpo, String? token}) async {
-    final base = await bind.mainGetApiServer();
-    final uri = Uri.parse('$base/tec/$acao');
-    // Sem servidor configurado, o endereço padrão é o do RustDesk: a senha e o código não vão para lá.
-    if (uri.host.endsWith('rustdesk.com')) throw const SocketException('Sem servidor');
-    final cab = {
-      'Content-Type': 'application/json',
-      if (token != null) 'Authorization': 'Bearer $token',
-    };
-    final r = corpo == null
-        ? await http.get(uri, headers: cab)
-        : await http.post(uri, headers: cab, body: jsonEncode(corpo));
-    final v = jsonDecode(decode_http_response(r));
-    if (r.statusCode == 200) return v;
-    throw _Recusado(r.statusCode, v is Map ? '${v['erro'] ?? ''}' : '');
+    // O programa cifra o pedido com a chave do servidor e confere se a resposta veio dele.
+    final r = await bind.mainMixPedir(
+        pedido: jsonEncode({'acao': acao, 'corpo': corpo ?? {}, 'token': token ?? ''}));
+    if (r.isEmpty) throw const SocketException('O painel não respondeu, ou a resposta não veio do nosso servidor');
+    final x = jsonDecode(r), v = x['v'];
+    if (x['s'] == 200) return v;
+    throw _Recusado(x['s'], v is Map ? '${v['erro'] ?? ''}' : '');
   }
 
   Future<void> _buscar() async {

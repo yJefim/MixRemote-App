@@ -364,7 +364,8 @@ impl RendezvousMediator {
                 && !crate::platform::installing_service()
             {
                 let mut futs = Vec::new();
-                let servers = Config::get_rendezvous_servers();
+                // MixRemote: without our own server, never register with the public RustDesk one.
+                let servers = if crate::marca::tem_servidor() { Config::get_rendezvous_servers() } else { vec![] };
                 SHOULD_EXIT.store(false, Ordering::SeqCst);
                 MANUAL_RESTARTED.store(false, Ordering::SeqCst);
                 for host in servers.clone() {

@@ -79,6 +79,22 @@ pub fn tem_servidor() -> bool {
     !crate::common::get_custom_rendezvous_server(escolhido).is_empty()
 }
 
+/// Envia um pedido cifrado ao painel. Sem servidor próprio configurado, nada sai daqui.
+pub async fn pedir_ao_painel(pedido: &str) -> hbb_common::ResultType<String> {
+    use hbb_common::{anyhow::anyhow, base64::Engine as _};
+    let base = crate::ui_interface::get_api_server();
+    if base.is_empty() || crate::is_public(&base) {
+        return Err(anyhow!("sem servidor configurado"));
+    }
+    let b64 = hbb_common::base64::engine::general_purpose::STANDARD;
+    let chave = b64.decode(crate::common::get_key(false).await.trim())?;
+    let conteudo = serde_json::from_str(pedido)?;
+    let p = crate::cofre::fechar(&chave, &conteudo).ok_or_else(|| anyhow!("chave do servidor inválida"))?;
+    let r = crate::post_request(format!("{base}/tec/pedido"), b64.encode(&p.corpo), "").await?;
+    let v = p.abrir(&b64.decode(r.trim())?).ok_or_else(|| anyhow!("a resposta não veio do nosso servidor"))?;
+    Ok(v.to_string())
+}
+
 /// Processador, memória e discos, para o painel. Vazio no Técnico e quando não há medida nova.
 /// Mede em outra linha de execução: um disco com defeito não pode atrasar o aviso de que o computador está ligado.
 pub fn desempenho() -> Option<serde_json::Value> {
