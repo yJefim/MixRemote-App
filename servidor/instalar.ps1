@@ -71,8 +71,16 @@ try {
 } finally { Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue }
 
 # A pasta guarda a chave privada: só o sistema, os administradores e a conta do servidor entram.
-icacls $Dados /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' | Out-Null
+# Troca o dono e todas as permissões, para não herdar as de quem tenha criado a pasta antes.
+icacls $Dados /setowner '*S-1-5-32-544' /T /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Não foi possível proteger a pasta da chave.' }
+$acl = New-Object Security.AccessControl.DirectorySecurity
+$acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)')
+Set-Acl $Dados $acl
+if (Get-ChildItem $Dados -Force) {
+  icacls "$Dados\*" /reset /T /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Não foi possível proteger a pasta da chave.' }
+}
 
 # Portas: 21115 a 21117 TCP e 21116 UDP. As de navegador (21118 e 21119) ficam fechadas.
 # O painel (21114) não usa criptografia: só atende a rede local, e a administração só abre neste computador.

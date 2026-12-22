@@ -24,7 +24,11 @@ concurrency:
 jobs:
   painel:
     name: Painel administrativo
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    # Só um envio nosso para o main chega à publicação; proposta (PR) de outro repositório, não.
+    if: >-
+      github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: windows-2022
     timeout-minutes: 20
     defaults:
@@ -85,7 +89,12 @@ jobs:
         run: |
           $rota = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
           $ip = (Get-NetIPAddress -InterfaceIndex $rota.InterfaceIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress
+          # Uma pasta de dados preparada antes, aberta para todos, não pode continuar aberta.
+          $dados = "$env:ProgramData\MixRemote Servidor"
+          New-Item -ItemType Directory $dados | Out-Null
+          icacls $dados /grant '*S-1-1-0:(OI)(CI)F' | Out-Null
           ./servidor/instalar.ps1 -Endereco $ip
+          if ((Get-Acl "$dados\id_ed25519").Access.IdentityReference.Value -match 'Everyone|Users') { throw 'A chave ficou aberta' }
           Get-Content servidor/configuracao-dos-programas.txt
       - name: Conferir o servidor
         run: ./servidor/testar.ps1 -Etapa servidor
@@ -103,6 +112,9 @@ jobs:
   publicar:
     name: Publicar a versão
     needs: teste
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

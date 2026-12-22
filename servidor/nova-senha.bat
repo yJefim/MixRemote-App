@@ -7,5 +7,8 @@ if errorlevel 1 (
 )
 chcp 65001 >nul
 "%ProgramFiles%\MixRemote Servidor\mixremote-painel.exe" "%ProgramData%\MixRemote Servidor\painel.db" nova-senha
+rem Religa o painel, para tirar o bloqueio de quem errou a senha varias vezes.
+schtasks /end /tn "MixRemote Servidor mixremote-painel" >nul
+schtasks /run /tn "MixRemote Servidor mixremote-painel" >nul
 echo.
 pause
