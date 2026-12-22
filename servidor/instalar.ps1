@@ -112,11 +112,26 @@ foreach ($a in $Atalhos) { "[InternetShortcut]`r`nURL=http://localhost:21114/`r`
 # Texto que o RustDesk entende em Configurações > Rede > importar configuração do servidor.
 $chave = (Get-Content "$Dados\id_ed25519.pub" -Raw).Trim()
 $json = [ordered]@{ host = $Endereco; relay = ''; api = ''; key = $chave } | ConvertTo-Json -Compress
+# Espaços no fim evitam o sinal de igual, para o texto também servir em nome de arquivo.
+while ([Text.Encoding]::UTF8.GetByteCount($json) % 3) { $json += ' ' }
 $letras = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)).Replace('+', '-').Replace('/', '_').ToCharArray()
 [array]::Reverse($letras)
 $config = -join $letras
 $arquivo = Join-Path $PSScriptRoot 'configuracao-dos-programas.txt'
 @("Servidor ID: $Endereco", "Chave (Key): $chave", '', 'Para importar de uma vez, copie a linha abaixo:', $config) | Set-Content $arquivo -Encoding UTF8
+
+# O programa lê o servidor no próprio nome do arquivo: estas cópias já saem configuradas.
+$prontos = Join-Path $PSScriptRoot 'prontos para instalar'
+$feitos = foreach ($v in 'MixRemoteCliente', 'MixRemoteTecnico') {
+  $original = Get-ChildItem $PSScriptRoot, (Join-Path $PSScriptRoot '..\programas') -Filter "$v-*.exe" -ErrorAction SilentlyContinue |
+    Where-Object Name -NotLike '*--*' | Sort-Object LastWriteTime | Select-Object -Last 1
+  if ($original) {
+    New-Item -ItemType Directory $prontos -Force | Out-Null
+    Remove-Item (Join-Path $prontos "$v--*.exe") -Force -ErrorAction SilentlyContinue
+    try { Copy-Item $original.FullName (Join-Path $prontos "$v--$config.exe") -Force -PassThru }
+    catch { Write-Warning "O $v está aberto e não foi trocado. Feche o programa e abra o instalar.bat de novo." }
+  }
+}
 try { Set-Clipboard $config; $copiado = $true } catch { $copiado = $false }
 
 Write-Host ''
@@ -124,6 +139,7 @@ Write-Host 'Servidor ligado.' -ForegroundColor Green
 Write-Host "Servidor ID: $Endereco"
 Write-Host "Chave (Key): $chave"
 Write-Host "Os dados para os programas estão em $arquivo"
+if ($feitos) { Write-Host "Programas já com este servidor, prontos para instalar: $prontos" -ForegroundColor Green }
 if ($copiado) { Write-Host 'A configuração já foi copiada: nos programas, abra Configurações > Rede > Servidor ID/Relay e use o botão de importar.' }
 Write-Host ''
 Write-Host 'Painel administrativo: http://localhost:21114 (atalho MixRemote Painel na área de trabalho)' -ForegroundColor Green

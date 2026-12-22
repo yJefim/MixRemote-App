@@ -8,8 +8,20 @@ const idBonito = (id) => (/^\d+$/.test(id) ? id.replace(/\B(?=(\d{3})+$)/g, " ")
 const nomePc = (c) => c.apelido || c.nome || idBonito(c.id);
 
 let d = null; // dados do servidor
-let pagina = location.hash.slice(1) || "geral";
+let pagina = "geral", aba = null; // aba: empresa aberta em #empresas/12
 let busca = "", filtro = "todos", escolhido = null, historico = null;
+let abas = [];
+try { abas = JSON.parse(localStorage.getItem("abas")) ?? []; } catch {}
+function lerEndereco() {
+  const [p, id] = location.hash.slice(1).split("/");
+  pagina = MENU.some((m) => m[0] === p) ? p : "geral";
+  aba = pagina === "empresas" && id ? Number(id) : null;
+  if (aba && !abas.includes(aba)) guardarAbas([...abas, aba]);
+}
+function guardarAbas(novas) {
+  abas = novas;
+  try { localStorage.setItem("abas", JSON.stringify(abas)); } catch {}
+}
 
 async function pedir(acao, corpo) {
   const r = await fetch(`/adm/${acao}`, { method: "POST", headers: { "x-mixremote": "1" }, body: corpo ? JSON.stringify(corpo) : null });
@@ -105,6 +117,8 @@ function desenhar() {
   document.title = "MixRemote · Administração";
   $("#menu").innerHTML = `<span class="px-md py-xs rotulo hidden lg:block">Controle central</span>` + MENU.map(([k, nome, icone]) => `
     <a href="#${k}" ${k === pagina ? 'aria-current="page"' : ""} class="flex items-center gap-md px-md py-sm rounded text-label-lg whitespace-nowrap ${k === pagina ? "bg-surface-container text-primary border border-outline-variant" : "border border-transparent text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"}">${icone}<span>${nome}</span></a>`).join("");
+  // Empresa apagada: a aba dela some.
+  if (aba && !d.empresas.some((e) => e.id === aba)) aba = null;
   const foco = document.activeElement?.id;
   $("#miolo").innerHTML = ({ geral, empresas, tecnicos, historico: telaHistorico })[pagina]();
   if (foco && foco !== "busca") document.getElementById(foco)?.focus();
@@ -128,10 +142,6 @@ const casa = (...t) => t.join(" ").toLocaleLowerCase("pt-BR").includes(busca.toL
 function geral() {
   const todos = d.computadores, sessoes = todos.filter((c) => c.tecnico !== null);
   const novos = todos.filter((c) => !c.empresa);
-  const FILTROS = [["todos", "Todos", () => true], ["ligados", "Online", (c) => c.ligado], ["sessao", "Em sessão", (c) => c.tecnico !== null], ["novos", "Sem empresa", (c) => !c.empresa], ["desligados", "Offline", (c) => !c.ligado]];
-  const lista = todos.filter(FILTROS.find((f) => f[0] === filtro)[2])
-    .filter((c) => casa(nomePc(c), c.nome, c.id, idBonito(c.id), c.ip, c.usuario, c.tecnico ?? "", empresaDe(c)?.nome ?? ""));
-  if (!lista.some((c) => c.id === escolhido)) escolhido = lista[0]?.id ?? null;
   const kpi = (nome, icone, n, texto, cor = "text-on-surface-variant") => `
     <article class="cartao p-lg flex flex-col justify-between gap-sm"><header class="flex items-center justify-between gap-sm"><span class="rotulo">${nome}</span><span class="text-primary flex">${icone}</span></header>
     <div class="flex items-baseline justify-between gap-sm"><p class="font-headline text-display-lg tabular-nums">${n}</p><span class="text-body-sm ${cor}">${texto}</span></div></article>`;
@@ -143,7 +153,16 @@ function geral() {
     ${kpi("Sessões ativas", ic("cast_connected"), sessoes.length, sessoes.length ? "acompanhe na lista" : "nenhuma agora")}
     ${kpi("Empresas", ic("domain"), d.empresas.length, novos.length ? `${plural(novos.length, "máquina", "máquinas")} sem empresa` : "tudo organizado", novos.length ? "text-warning" : "text-success")}
     ${kpi("Técnicos", ic("support_agent"), d.usuarios.filter((u) => u.ativo).length, "com acesso")}
-  </section>` + (todos.length ? `
+  </section>` + listaPcs(todos, ["Os computadores aparecem aqui sozinhos, poucos segundos depois de instalar o MixRemote Cliente neles. Você também pode adicionar um pelo ID."]);
+}
+/** Filtros, tabela e detalhe de um grupo de computadores. */
+function listaPcs(todos, nada) {
+  if (!todos.length) return vazio(...nada);
+  const FILTROS = [["todos", "Todos", () => true], ["ligados", "Online", (c) => c.ligado], ["sessao", "Em sessão", (c) => c.tecnico !== null], ["novos", "Sem empresa", (c) => !c.empresa], ["desligados", "Offline", (c) => !c.ligado]].filter((f) => !(aba && f[0] === "novos"));
+  const lista = todos.filter(FILTROS.find((f) => f[0] === filtro)[2])
+    .filter((c) => casa(nomePc(c), c.nome, c.id, idBonito(c.id), c.ip, c.usuario, c.tecnico ?? "", empresaDe(c)?.nome ?? ""));
+  if (!lista.some((c) => c.id === escolhido)) escolhido = lista[0]?.id ?? null;
+  return `
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-xl items-start">
     <section class="xl:col-span-8 flex flex-col gap-md min-w-0">
       <div class="flex flex-wrap items-center gap-sm">${FILTROS.map(([k, nome, f]) => `<button type="button" id="f-${k}" data-acao="filtrar" data-id="${k}" aria-pressed="${filtro === k}" class="bt-p ${filtro === k ? "bg-primary text-on-primary" : "bg-surface-container-lowest border border-outline-variant text-on-surface-variant hover:text-on-surface"}">${nome} (${todos.filter(f).length})</button>`).join("")}
@@ -151,14 +170,14 @@ function geral() {
       ${lista.length ? tabela(["Dispositivo", "Empresa / IP", "Status", "Último sinal", "Ação"], lista.map((c) => `
         <tr data-acao="escolher" data-id="${esc(c.id)}" class="cursor-pointer hover:bg-surface-container-low ${c.id === escolhido ? "bg-surface-container-low" : ""}">
           <td class="px-md py-md">${duas(esc(nomePc(c)), `ID ${esc(idBonito(c.id))}`, "text-body-sm text-on-surface-variant tabular-nums")}</td>
-          <td class="px-md py-md"><div class="flex flex-col"><span class="text-body-sm ${c.empresa ? "" : "text-warning"}">${esc(empresaDe(c)?.nome ?? "Escolha a empresa")}</span><span class="font-mono text-mono-md text-on-surface-variant">${esc(c.ip || "—")}</span></div></td>
+          <td class="px-md py-md"><div class="flex flex-col">${empresaDe(c) && aba !== c.empresa ? `<a href="#empresas/${c.empresa}" class="text-body-sm text-primary hover:underline">${esc(empresaDe(c).nome)}</a>` : `<span class="text-body-sm ${c.empresa ? "" : "text-warning"}">${esc(empresaDe(c)?.nome ?? "Escolha a empresa")}</span>`}<span class="font-mono text-mono-md text-on-surface-variant">${esc(c.ip || "—")}</span></div></td>
           <td class="px-md py-md">${selo(c)}</td>
           <td class="px-md py-md font-mono text-mono-md whitespace-nowrap">${quando(c.visto)}</td>
           <td class="px-md py-md text-right"><button type="button" id="e-${esc(c.id)}" data-acao="editar-computador" data-id="${esc(c.id)}" class="bt-p ${c.empresa ? "border border-outline-variant hover:bg-surface-container-low" : "bg-primary text-on-primary hover:bg-primary-container"}">${c.empresa ? "Editar" : "Organizar"}</button></td>
         </tr>`)) : vazio("Nenhum computador encontrado com essa busca ou filtro.")}
     </section>
     ${inspetor(todos.find((c) => c.id === escolhido))}
-  </div>` : vazio("Os computadores aparecem aqui sozinhos, poucos segundos depois de instalar o MixRemote Cliente neles. Você também pode adicionar um pelo ID."));
+  </div>`;
 }
 function inspetor(c) {
   if (!c) return "";
@@ -177,15 +196,38 @@ function inspetor(c) {
 }
 
 // ------------------------------------------------------------ outras telas
+const pcsDe = (e) => d.computadores.filter((c) => c.empresa === e.id);
+function contagem(l) {
+  if (!l.length) return "Nenhum computador";
+  const s = l.filter((c) => c.tecnico !== null).length;
+  return [plural(l.length, "computador", "computadores"), `${l.filter((c) => c.ligado).length} online`, s ? `${s} em sessão` : ""].filter(Boolean).join(" · ");
+}
+function linhaDeAbas() {
+  const uma = (href, nome, ativa, id) => `<div class="flex items-center shrink-0 border-r border-outline-variant border-t-2 ${ativa ? "bg-surface-container-lowest border-t-primary text-primary" : "border-t-transparent text-on-surface-variant hover:bg-surface-container"}">
+    <a href="${href}" ${ativa ? 'aria-current="page"' : ""} class="pl-lg ${id ? "pr-sm" : "pr-lg"} py-md text-label-lg max-w-[240px] truncate">${esc(nome)}</a>
+    ${id ? `<button type="button" data-acao="fechar-aba" data-id="${id}" aria-label="Fechar aba ${esc(nome)}" title="Fechar aba" class="mr-sm w-6 h-6 rounded grid place-items-center hover:bg-surface-container-high">${ic("close")}</button>` : ""}</div>`;
+  return `<nav aria-label="Empresas abertas" class="-mt-xl -mx-xl flex overflow-x-auto bg-surface-container-low border-b border-outline-variant">
+    ${uma("#empresas", "Todas as empresas", !aba)}${abas.map((id) => d.empresas.find((e) => e.id === id)).filter(Boolean).map((e) => uma(`#empresas/${e.id}`, `${e.nome} (${pcsDe(e).length})`, aba === e.id, e.id)).join("")}</nav>`;
+}
 function empresas() {
-  const lista = d.empresas.filter((e) => casa(e.nome, e.observacao));
+  const e = d.empresas.find((x) => x.id === aba);
+  if (e) {
+    const botao = `<button type="button" data-acao="juntar" data-id="${e.id}" class="bt-1">${ic("add_circle")}Adicionar computadores</button>`;
+    return linhaDeAbas() + topo(esc(e.nome), [contagem(pcsDe(e)), esc(e.observacao)].filter(Boolean).join(" · "), `
+      <button type="button" data-acao="editar-empresa" data-id="${e.id}" class="bt-2">${ic("edit")}Editar empresa</button>${botao}`) + listaPcs(pcsDe(e), ["Esta empresa ainda não tem computadores."]);
+  }
+  const lista = d.empresas.filter((x) => casa(x.nome, x.observacao));
   const botao = `<button type="button" data-acao="nova-empresa" class="bt-1">${ic("add_circle")}Nova empresa</button>`;
-  return topo("Empresas", "Aparecem no menu do MixRemote Técnico para toda a equipe.", d.empresas.length ? botao : "") + (lista.length ? tabela(["Empresa", "Computadores", "Online", "Ação"], lista.map((e) => {
-    const l = d.computadores.filter((c) => c.empresa === e.id);
-    return `<tr><td class="px-md py-md">${duas(esc(e.nome), esc(e.observacao))}</td><td class="px-md py-md font-mono text-mono-md">${l.length}</td><td class="px-md py-md font-mono text-mono-md">${l.filter((c) => c.ligado).length}</td>
-      <td class="px-md py-md text-right whitespace-nowrap"><button type="button" id="ee-${e.id}" data-acao="editar-empresa" data-id="${e.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
-      <button type="button" data-acao="apagar-empresa" data-id="${e.id}" class="bt-p text-error hover:bg-error-container">Apagar</button></td></tr>`;
-  })) : d.empresas.length ? vazio("Nenhuma empresa encontrada com essa busca.") : vazio("Cadastre a primeira empresa. Depois, escolha a empresa de cada computador na Visão geral.", botao));
+  return (d.empresas.length ? linhaDeAbas() : "") + topo("Empresas", "Abra uma empresa para ver os computadores dela. A mesma lista aparece no MixRemote Técnico.", d.empresas.length ? botao : "") + (lista.length ? `
+    <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-lg">${lista.map((x) => `
+      <article class="cartao p-lg flex flex-col gap-md">
+        <a href="#empresas/${x.id}" class="flex items-center gap-md group"><span class="text-primary flex">${ic("domain")}</span>
+          <span class="flex-1 min-w-0 flex flex-col"><span class="text-title-md truncate group-hover:text-primary">${esc(x.nome)}</span><span class="text-body-sm text-on-surface-variant">${contagem(pcsDe(x))}</span></span>
+          <span class="text-on-surface-variant flex">${ic("chevron_right")}</span></a>
+        ${x.observacao ? `<p class="text-body-sm text-on-surface-variant">${esc(x.observacao)}</p>` : ""}
+        <footer class="mt-auto flex justify-end gap-sm"><button type="button" id="ee-${x.id}" data-acao="editar-empresa" data-id="${x.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
+          <button type="button" data-acao="apagar-empresa" data-id="${x.id}" class="bt-p text-error hover:bg-error-container">Apagar</button></footer>
+      </article>`).join("")}</section>` : d.empresas.length ? vazio("Nenhuma empresa encontrada com essa busca.") : vazio("Cadastre a primeira empresa. Depois, abra a empresa e adicione os computadores.", botao));
 }
 function tecnicos() {
   const lista = d.usuarios.filter((u) => casa(u.nome, u.usuario));
@@ -224,6 +266,14 @@ function janelaComputador(c) {
     + `<label class="flex flex-col gap-xs text-label-lg">Empresa<select name="empresa" class="campo"><option value="">Sem empresa</option>${d.empresas.map((e) => `<option value="${e.id}" ${e.id === c?.empresa ? "selected" : ""}>${esc(e.nome)}</option>`).join("")}</select>
       <span class="text-body-sm text-on-surface-variant">${d.empresas.length ? "Sem empresa, o computador não aparece para os técnicos." : "Cadastre uma empresa antes, em Empresas."}</span></label>`, "computador", "Salvar");
 }
+function janelaJuntar(e) {
+  const livres = d.computadores.filter((c) => !c.empresa);
+  abrir("Adicionar computadores", texto(`Marque os que são de <strong>${esc(e.nome)}</strong>. Aqui aparecem só os que ainda não têm empresa.`)
+    + `<input type="hidden" name="empresa" value="${e.id}">`
+    + (livres.length ? `<div class="flex flex-col divide-y divide-outline-variant border border-outline-variant rounded max-h-64 overflow-y-auto">${livres.map((c) => `<label class="flex items-center gap-md px-md py-sm hover:bg-surface-container-low cursor-pointer"><input type="checkbox" name="pc" value="${esc(c.id)}" class="rounded border-outline-variant text-primary focus:ring-primary">${duas(esc(nomePc(c)), `ID ${esc(idBonito(c.id))}${c.usuario ? ` · ${esc(c.usuario)}` : ""}`)}</label>`).join("")}</div>`
+      : texto("Nenhum computador livre agora. Instale o MixRemote Cliente ou informe o ID abaixo."))
+    + campo("id", "Ou informe um ID", "", 'inputmode="numeric"', "É o número grande que aparece no MixRemote Cliente."), "juntar", "Adicionar");
+}
 function janelaTecnico(u) {
   abrir(u ? "Editar técnico" : "Novo técnico", (u ? oculto(u.id) : "") + campo("nome", "Nome", u?.nome, 'required maxlength="60" autocomplete="off"', "É o nome que o cliente vê durante o atendimento.")
     + campo("usuario", "Usuário", u?.usuario, 'required maxlength="60" autocomplete="off" autocapitalize="none"')
@@ -238,6 +288,13 @@ const ACOES = {
   filtrar: (id) => { filtro = id; desenhar(); },
   escolher: (id) => { escolhido = id; desenhar(); },
   "nova-empresa": () => janelaEmpresa(), "editar-empresa": (id) => janelaEmpresa(achar(d.empresas, id)),
+  juntar: (id) => janelaJuntar(achar(d.empresas, id)),
+  "fechar-aba": (id) => {
+    const onde = abas.indexOf(Number(id)), resto = abas.filter((x) => x !== Number(id));
+    guardarAbas(resto);
+    if (aba !== Number(id)) return desenhar();
+    location.hash = resto.length ? `#empresas/${resto[Math.min(onde, resto.length - 1)]}` : "#empresas";
+  },
   "novo-computador": () => janelaComputador(), "editar-computador": (id) => janelaComputador(achar(d.computadores, id)),
   "novo-tecnico": () => janelaTecnico(), "editar-tecnico": (id) => janelaTecnico(achar(d.usuarios, id)),
   "apagar-empresa": (id) => abrir("Apagar empresa", oculto(id) + texto(`<strong>${esc(achar(d.empresas, id).nome)}</strong> sai do menu dos técnicos. Os computadores dela não são apagados: ficam sem empresa.`), "empresa-apagar", "Apagar empresa", 1),
@@ -258,12 +315,17 @@ document.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target, envio = f.dataset.envio, v = Object.fromEntries(new FormData(f));
   const botao = $("button:not([type=button])", f), erro = $("[data-erro]", f);
-  if (envio.startsWith("computador") || envio === "encerrar") v.id = v.id.replace(/\s/g, ""); else if (v.id) v.id = Number(v.id);
+  if (envio.startsWith("computador") || envio === "encerrar") v.id = v.id.replace(/\s/g, ""); else if (v.id && envio !== "juntar") v.id = Number(v.id);
   if (envio === "computador") { v.empresa = v.empresa ? Number(v.empresa) : null; v.novo = v.novo === "1"; }
   if (envio === "usuario") v.ativo = v.ativo === "on";
   botao.disabled = true; erro.hidden = true;
   try {
-    await pedir(envio, v);
+    if (envio === "juntar") {
+      const ids = new FormData(f).getAll("pc"), empresa = Number(v.empresa), id = v.id.replace(/\s/g, "");
+      if (!ids.length && !id) throw new Error("Marque um computador ou informe um ID.");
+      for (const pc of ids) await pedir("computador", { id: pc, apelido: achar(d.computadores, pc)?.apelido ?? "", empresa });
+      if (id) { const c = achar(d.computadores, id); await pedir("computador", { id, apelido: c?.apelido ?? "", empresa, novo: !c }); }
+    } else await pedir(envio, v);
     if (envio === "entrar" || envio === "criar") return await comecar();
     $("#janela").close();
     await atualizar(true);
@@ -273,8 +335,9 @@ document.addEventListener("submit", async (ev) => {
   } finally { botao.disabled = false; }
 });
 addEventListener("hashchange", () => {
-  pagina = MENU.some((m) => m[0] === location.hash.slice(1)) ? location.hash.slice(1) : "geral";
-  historico = null;
+  lerEndereco();
+  historico = null; filtro = "todos"; busca = "";
+  if ($("#busca")) $("#busca").value = "";
   if (d) desenhar();
 });
 
@@ -288,7 +351,7 @@ async function atualizar(forcar) {
 }
 async function comecar() {
   d = await pedir("tudo");
-  if (!MENU.some((m) => m[0] === pagina)) pagina = "geral";
+  lerEndereco();
   moldura(); desenhar();
 }
 setInterval(() => { if (d && !document.hidden && !$("#janela").open) atualizar().catch(() => {}); }, 5000);

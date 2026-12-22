@@ -409,6 +409,17 @@ async fn cabecalhos(r: axum::extract::Request, n: axum::middleware::Next) -> Res
     r
 }
 
+/// Para quando o administrador esquece a senha. Só roda com acesso à pasta de dados, que é protegida.
+fn nova_senha(c: &Connection) -> Result<(String, String), String> {
+    let (id, usuario): (i64, String) = c.query_row("SELECT id, usuario FROM usuarios WHERE adm=1 ORDER BY id LIMIT 1", [], |l| Ok((l.get(0)?, l.get(1)?)))
+        .map_err(|_| "O administrador ainda não foi criado. Abra o painel para criar.".to_string())?;
+    let senha: String = seguranca::novo_token().chars().filter(char::is_ascii_alphanumeric).take(14).collect();
+    let s = seguranca::embaralhar(&senha).ok_or("Tente de novo.")?;
+    c.execute("UPDATE usuarios SET senha=?1, ativo=1 WHERE id=?2", params![s, id]).map_err(|e| e.to_string())?;
+    c.execute("DELETE FROM entradas WHERE usuario=?1", [id]).map_err(|e| e.to_string())?;
+    Ok((usuario, senha))
+}
+
 fn rotas(p: Arc<Painel>) -> Router {
     Router::new()
         .route("/", get(pagina))
@@ -431,7 +442,19 @@ async fn main() {
     let banco = std::env::args().nth(1).unwrap_or_else(|| "painel.db".into());
     let porta: u16 = std::env::args().nth(2).and_then(|p| p.parse().ok()).unwrap_or(21114);
     let c = banco::abrir(&banco).unwrap_or_else(|e| panic!("não abriu {banco}: {e}"));
+    if std::env::args().nth(2).as_deref() == Some("nova-senha") {
+        match nova_senha(&c) {
+            Ok((usuario, senha)) => println!("Usuário: {usuario}\nNova senha: {senha}\n\nEntre no painel e troque em Técnicos > Editar."),
+            Err(e) => { eprintln!("{e}"); std::process::exit(1) }
+        }
+        return;
+    }
     let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default() });
+    let (copia, nome) = (p.clone(), banco.clone());
+    std::thread::spawn(move || loop {
+        if let Err(e) = banco::copiar(&copia.banco.lock().unwrap(), &nome) { eprintln!("cópia do cadastro: {e}"); }
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    });
     let ouvir = tokio::net::TcpListener::bind(("0.0.0.0", porta)).await.unwrap_or_else(|e| panic!("porta {porta}: {e}"));
     println!("Painel em http://localhost:{porta}");
     let r = rotas(p).into_make_service_with_connect_info::<SocketAddr>();

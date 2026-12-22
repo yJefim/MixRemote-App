@@ -1,5 +1,6 @@
 //! Banco de dados do painel (SQLite).
-use rusqlite::{params, Connection, Result};
+use rusqlite::{params, Connection};
+type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
 
 const ESQUEMA: &str = "
 CREATE TABLE IF NOT EXISTS usuarios (
@@ -29,6 +30,26 @@ pub fn abrir(caminho: &str) -> Result<Connection> {
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
     c.execute_batch(ESQUEMA)?;
     Ok(c)
+}
+
+/// Guarda uma cópia por dia na pasta `copias` e apaga as que passaram de 14.
+pub fn copiar(c: &Connection, banco: &str) -> Result<(), String> {
+    let falha = |e: &dyn std::fmt::Display| e.to_string();
+    let pasta = std::path::Path::new(banco).with_file_name("copias");
+    std::fs::create_dir_all(&pasta).map_err(|e| falha(&e))?;
+    let hoje: String = c.query_row("SELECT date('now','localtime')", [], |l| l.get(0)).map_err(|e| falha(&e))?;
+    let destino = pasta.join(format!("painel-{hoje}.db"));
+    if destino.exists() { return Ok(()); }
+    // Só ganha o nome final depois de pronta: uma cópia interrompida não conta.
+    let parcial = pasta.join("em-andamento.tmp");
+    if parcial.exists() { std::fs::remove_file(&parcial).map_err(|e| falha(&e))?; }
+    c.execute("VACUUM INTO ?1", [parcial.to_string_lossy()]).map_err(|e| falha(&e))?;
+    std::fs::rename(&parcial, &destino).map_err(|e| falha(&e))?;
+    let mut copias: Vec<_> = std::fs::read_dir(&pasta).map_err(|e| falha(&e))?.flatten().map(|x| x.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("painel-"))).collect();
+    copias.sort();
+    for antiga in copias.iter().rev().skip(14) { std::fs::remove_file(antiga).map_err(|e| falha(&e))?; }
+    Ok(())
 }
 
 /// Fecha no histórico as conexões que o computador não informa mais.

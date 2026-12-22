@@ -20,7 +20,7 @@ import 'estilo.dart';
 import 'janela.dart';
 import 'tela_tecnico.dart';
 
-const _token = 'mix-token', _lista = 'mix-lista';
+const _token = 'mix-token', _lista = 'mix-lista', _abas = 'mix-abas';
 
 class MixTecnico extends StatefulWidget {
   const MixTecnico({super.key});
@@ -107,15 +107,15 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
 
   Future<void> _medir() async {
     if (_minimizada) return;
-    final s = bind.mainGetOptionSync(key: 'custom-rendezvous-server').trim();
+    // O endereço do painel sai do servidor informado, nas configurações ou no nome do arquivo.
+    // A porta do servidor de ID é a do painel mais 2.
+    final painel = Uri.tryParse(await bind.mainGetApiServer());
+    final s = painel == null || painel.host.endsWith('rustdesk.com') ? '' : painel.host;
     int? ms;
     if (s.isNotEmpty) {
-      final p = s.split(':');
-      final comPorta = p.length == 2;
       final relogio = Stopwatch()..start();
       try {
-        final c = await Socket.connect(comPorta ? p[0] : s, (comPorta ? int.tryParse(p[1]) : null) ?? 21116,
-            timeout: const Duration(seconds: 4));
+        final c = await Socket.connect(s, painel!.port + 2, timeout: const Duration(seconds: 4));
         ms = relogio.elapsedMilliseconds;
         c.destroy();
       } catch (_) {}
@@ -235,7 +235,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
   DadosTecnico _dados() {
     final p = _painel;
     final empresas = [
-      for (final e in (p?['empresas'] as List? ?? [])) Empresa(e['id'], '${e['nome']}')
+      for (final e in (p?['empresas'] as List? ?? [])) Empresa(e['id'], '${e['nome']}', '${e['observacao'] ?? ''}')
     ];
     final nomes = {for (final e in empresas) e.id: e.nome};
     final agora = p?['agora'] as int? ?? 0;
@@ -281,22 +281,28 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
         favoritos: _favoritos,
         latencia: _latencia,
         instalado: bind.mainIsInstalled(),
+        atualizar: bind.mainIsInstalled() && bind.mainIsInstalledLowerVersion(),
         versao: _versao);
   }
 
   @override
   Widget build(BuildContext context) => TelaTecnico(
       dados: _dados(),
+      abas: [
+        for (final x in bind.mainGetLocalOption(key: _abas).split(','))
+          if (int.tryParse(x) != null) int.parse(x)
+      ],
       acoes: AcoesTecnico(
           conectar: _conectar,
           favoritar: _favoritar,
+          guardarAbas: (l) => bind.mainSetLocalOption(key: _abas, value: l.join(',')),
           entrar: _entrar,
           sair: _sair,
           configurar: () => DesktopTabPage.onAddSetting(),
           configurarServidor: _abrirRede,
           instalar: () async {
             await rustDeskWinManager.closeAllSubWindows();
-            bind.mainGotoInstall();
+            bind.mainIsInstalled() ? bind.mainUpdateMe() : bind.mainGotoInstall();
           },
           porId: () => abrirJanela<void>(context, 'Conectar pelo ID', (c) => _PorId(_conectar))));
 }

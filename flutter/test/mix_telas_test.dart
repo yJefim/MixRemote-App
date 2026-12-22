@@ -27,6 +27,7 @@ Future<void> _letras() async {
 final _acoesTecnico = AcoesTecnico(
     conectar: (_, {arquivos = false}) {},
     favoritar: (_) {},
+    guardarAbas: (_) {},
     entrar: () {},
     sair: () {},
     configurar: () {},
@@ -51,7 +52,7 @@ const _pcs = [
 ];
 const _cheio = DadosTecnico(
     tecnico: 'Lucas Mendes',
-    empresas: [Empresa(1, 'Clínica Modelo'), Empresa(3, 'Mercado Teste'), Empresa(2, 'Padaria Exemplo')],
+    empresas: [Empresa(1, 'Clínica Modelo', 'Contato: recepção'), Empresa(3, 'Mercado Teste'), Empresa(2, 'Padaria Exemplo')],
     pcs: _pcs,
     recentes: ['849210394'],
     favoritos: {'402881910'},
@@ -64,6 +65,7 @@ void main() {
 
   final fotos = <String, (Size, Widget)>{
     'tecnico': (const Size(1320, 792), TelaTecnico(dados: _cheio, acoes: _acoesTecnico)),
+    'tecnico-aba': (const Size(1320, 792), TelaTecnico(dados: _cheio, acoes: _acoesTecnico, abas: const [1, 2])),
     'tecnico-estreito': (const Size(960, 700), TelaTecnico(dados: _cheio, acoes: _acoesTecnico)),
     'tecnico-minimo': (const Size(640, 480), TelaTecnico(dados: _cheio, acoes: _acoesTecnico)),
     'tecnico-sem-entrar': (
@@ -92,6 +94,7 @@ void main() {
       addTearDown(t.view.reset);
       await t.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, home: f.value.$2));
       await t.runAsync(() => precacheImage(const AssetImage('assets/mix/logo.png'), t.element(find.byType(Marca).first)));
+      if (f.key == 'tecnico-aba') await t.tap(find.text('Clínica Modelo').first);
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       if (autoUpdateGoldenFiles || File('test/fotos/${f.key}.png').existsSync()) {
@@ -100,15 +103,39 @@ void main() {
     });
   }
 
-  testWidgets('o menu da empresa mostra só os computadores dela', (t) async {
+  testWidgets('a empresa abre em uma aba só com os computadores dela, e a aba fecha', (t) async {
     t.view.physicalSize = const Size(1320, 792);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    await t.pumpWidget(MaterialApp(home: TelaTecnico(dados: _cheio, acoes: _acoesTecnico)));
+    final guardadas = <List<int>>[];
+    final acoes = AcoesTecnico(
+        conectar: (_, {arquivos = false}) {},
+        favoritar: (_) {},
+        guardarAbas: (l) => guardadas.add([...l]),
+        entrar: () {},
+        sair: () {},
+        configurar: () {},
+        configurarServidor: () {},
+        instalar: () {},
+        porId: () {});
+    await t.pumpWidget(MaterialApp(home: TelaTecnico(dados: _cheio, acoes: acoes)));
+    expect(find.byTooltip('Fechar aba'), findsNothing);
     await t.tap(find.text('Mercado Teste').first);
     await t.pumpAndSettle();
-    expect(find.text('Conectar'), findsNothing);
-    expect(find.text('Tentar'), findsOneWidget);
+    expect(find.text('Estação RH-03'), findsWidgets);
     expect(find.text('Financeiro 04'), findsNothing);
+    await t.tap(find.text('Clínica Modelo').first);
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Fechar aba'), findsNWidgets(2));
+    expect(find.text('Financeiro 04'), findsWidgets);
+    expect(find.text('Estação RH-03'), findsNothing);
+    await t.tap(find.byTooltip('Fechar aba').last);
+    await t.pumpAndSettle();
+    expect(find.text('Estação RH-03'), findsWidgets);
+    expect(guardadas, [
+      [3],
+      [3, 1],
+      [3]
+    ]);
   });
 }

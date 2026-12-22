@@ -3,8 +3,8 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -109,4 +109,16 @@ test("apagar a empresa não apaga o computador", async () => {
   await adm("empresa-apagar", { id: (await adm("tudo")).j.empresas[0].id });
   const t = (await adm("tudo")).j;
   assert.equal(t.empresas.length, 0); assert.equal(t.computadores[0].empresa, null);
+});
+
+test("guarda uma cópia do cadastro por dia", () => {
+  assert.match(readdirSync(join(pasta, "copias")).join(), /^painel-\d{4}-\d\d-\d\d\.db$/);
+});
+
+test("a senha esquecida do administrador pode ser trocada no computador do servidor", async () => {
+  const r = spawnSync(exe, [join(pasta, "p.db"), "nova-senha"], { encoding: "utf8" });
+  const senha = /Nova senha: (\w{14})/.exec(r.stdout)[1];
+  assert.equal((await adm("tudo")).s, 401, "quem estava dentro sai");
+  assert.equal((await adm("entrar", { usuario: "ana", senha: SENHA })).s, 401);
+  assert.equal((await adm("entrar", { usuario: "ana", senha })).s, 200);
 });

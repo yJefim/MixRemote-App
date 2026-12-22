@@ -6,8 +6,8 @@ enum Estado { online, sessao, offline, aguardando }
 
 class Empresa {
   final int id;
-  final String nome;
-  const Empresa(this.id, this.nome);
+  final String nome, observacao;
+  const Empresa(this.id, this.nome, [this.observacao = '']);
 }
 
 class Pc {
@@ -46,7 +46,7 @@ class DadosTecnico {
 
   /// Tempo de resposta do servidor em milissegundos. Vazio: não respondeu.
   final int? latencia;
-  final bool instalado;
+  final bool instalado, atualizar;
   final String versao;
   const DadosTecnico(
       {this.tecnico,
@@ -58,16 +58,21 @@ class DadosTecnico {
       this.favoritos = const {},
       this.latencia,
       this.instalado = true,
+      this.atualizar = false,
       this.versao = ''});
 }
 
 class AcoesTecnico {
   final void Function(String id, {bool arquivos}) conectar;
   final void Function(String id) favoritar;
+
+  /// Empresas abertas em abas, para reabrir na próxima vez.
+  final void Function(List<int>) guardarAbas;
   final VoidCallback entrar, sair, configurar, configurarServidor, instalar, porId;
   const AcoesTecnico(
       {required this.conectar,
       required this.favoritar,
+      required this.guardarAbas,
       required this.entrar,
       required this.sair,
       required this.configurar,
@@ -79,16 +84,52 @@ class AcoesTecnico {
 class TelaTecnico extends StatefulWidget {
   final DadosTecnico dados;
   final AcoesTecnico acoes;
-  const TelaTecnico({super.key, required this.dados, required this.acoes});
+  final List<int> abas;
+  const TelaTecnico({super.key, required this.dados, required this.acoes, this.abas = const []});
   @override
   State<TelaTecnico> createState() => _TelaTecnicoState();
 }
 
 class _TelaTecnicoState extends State<TelaTecnico> {
-  String menu = 'todos', filtro = 'todos', busca = '';
+  /// 'todos', 'recentes', 'favoritos' ou a empresa aberta, como 'e12'.
+  String menu = 'todos', fixo = 'todos', filtro = 'todos', busca = '';
   String? escolhido;
+  late final List<int> abas = [...widget.abas];
+  final _rolagem = ScrollController();
   DadosTecnico get d => widget.dados;
   AcoesTecnico get a => widget.acoes;
+
+  @override
+  void dispose() {
+    _rolagem.dispose();
+    super.dispose();
+  }
+
+  void _abrir(String chave) => setState(() {
+        if (chave.startsWith('e')) {
+          final id = int.parse(chave.substring(1));
+          if (!abas.contains(id)) {
+            abas.add(id);
+            a.guardarAbas(abas);
+            // A aba nova fica no fim da linha.
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (_rolagem.hasClients) _rolagem.jumpTo(_rolagem.position.maxScrollExtent);
+            });
+          }
+        } else {
+          fixo = chave;
+        }
+        menu = chave;
+        filtro = 'todos';
+      });
+
+  void _fechar(int id) => setState(() {
+        final onde = abas.indexOf(id);
+        abas.remove(id);
+        a.guardarAbas(abas);
+        if (menu == 'e$id') menu = abas.isEmpty ? fixo : 'e${abas[onde.clamp(0, abas.length - 1)]}';
+        filtro = 'todos';
+      });
 
   List<Pc> _doMenu(String m) {
     if (m == 'recentes') {
@@ -113,7 +154,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
   @override
   Widget build(BuildContext context) {
     // Empresa apagada no painel enquanto estava aberta aqui.
-    if (menu.startsWith('e') && !d.empresas.any((e) => 'e${e.id}' == menu)) menu = 'todos';
+    if (menu.startsWith('e') && !d.empresas.any((e) => 'e${e.id}' == menu)) menu = fixo;
     return Theme(
         data: Mix.tema(context),
         child: Material(
@@ -125,7 +166,12 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                 Expanded(
                     child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   _lateral(t.maxWidth >= 980 ? 240 : 200),
-                  Expanded(child: FundoPontilhado(child: _miolo(largo))),
+                  Expanded(
+                      child: FundoPontilhado(
+                          child: Column(children: [
+                    if (d.empresas.isNotEmpty) _linhaDeAbas(),
+                    Expanded(child: _miolo(largo)),
+                  ]))),
                 ])),
               ]);
             })));
@@ -190,10 +236,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
               clipBehavior: Clip.antiAlias,
               child: InkWell(
                   hoverColor: Mix.baixa,
-                  onTap: () => setState(() {
-                        menu = chave;
-                        filtro = 'todos';
-                      }),
+                  onTap: () => _abrir(chave),
                   child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                       child: Row(children: [
@@ -235,8 +278,11 @@ class _TelaTecnicoState extends State<TelaTecnico> {
               item('e${e.id}', e.nome, Icons.domain, d.pcs.where((p) => p.empresa == e.id).length),
           ])),
           const SizedBox(height: 12),
-          if (!d.instalado) ...[
-            Botao('Instalar', icone: Icons.download, tipo: TipoBotao.secundario, aoClicar: a.instalar),
+          if (!d.instalado || d.atualizar) ...[
+            Botao(d.atualizar ? 'Atualizar' : 'Instalar',
+                icone: Icons.download,
+                tipo: d.atualizar ? TipoBotao.primario : TipoBotao.secundario,
+                aoClicar: a.instalar),
             const SizedBox(height: 12),
           ],
           _servidor(),
@@ -274,6 +320,102 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                 ]))));
   }
 
+  static const _fixos = {'todos': 'Visão geral', 'recentes': 'Recentes', 'favoritos': 'Favoritos'};
+
+  Widget _linhaDeAbas() {
+    Widget aba(String chave, String nome, IconData icone, {int? quantos, VoidCallback? fechar}) {
+      final ativa = menu == chave;
+      final cor = ativa ? Mix.primaria : Mix.suave;
+      return Material(
+          color: ativa ? Mix.branco : Colors.transparent,
+          child: InkWell(
+              hoverColor: Mix.media,
+              onTap: () => _abrir(chave),
+              child: Container(
+                  height: 44,
+                  padding: EdgeInsets.only(left: 16, right: fechar == null ? 16 : 8),
+                  decoration: BoxDecoration(
+                      border: Border(
+                          top: BorderSide(color: ativa ? Mix.primaria : Colors.transparent, width: 2),
+                          right: const BorderSide(color: Mix.linha))),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(icone, size: 16, color: cor),
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 180),
+                        child: Text(nome,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Mix.corpo(14, cor: cor, peso: FontWeight.w500))),
+                    if (quantos != null) ...[
+                      const SizedBox(width: 8),
+                      Text('$quantos', style: Mix.mono(12, cor: cor)),
+                    ],
+                    if (fechar != null)
+                      IconButton(
+                          onPressed: fechar,
+                          tooltip: 'Fechar aba',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                          icon: const Icon(Icons.close, size: 15, color: Mix.suave)),
+                  ]))));
+    }
+
+    return Container(
+        height: 45,
+        decoration: const BoxDecoration(color: Mix.baixa, border: Border(bottom: BorderSide(color: Mix.linha))),
+        child: Scrollbar(
+            controller: _rolagem,
+            thickness: 4,
+            child: ListView(controller: _rolagem, scrollDirection: Axis.horizontal, children: [
+              aba(fixo, _fixos[fixo]!, Icons.dashboard_outlined),
+              for (final id in abas)
+                for (final e in d.empresas.where((e) => e.id == id))
+                  aba('e$id', e.nome, Icons.domain,
+                      quantos: d.pcs.where((p) => p.empresa == id).length, fechar: () => _fechar(id)),
+            ])));
+  }
+
+  /// Um cartão por empresa. Clicar abre a aba dela.
+  Widget _cartoesDeEmpresa(String termo) {
+    final lista = d.empresas.where((e) => e.nome.toLowerCase().contains(termo)).toList();
+    return LayoutBuilder(builder: (_, t) {
+      final colunas = (t.maxWidth / 250).floor().clamp(1, 5);
+      final w = (t.maxWidth - 16 * (colunas - 1)) / colunas;
+      return Wrap(spacing: 16, runSpacing: 16, children: [
+        for (final e in lista)
+          SizedBox(
+              width: w - .01,
+              child: Material(
+                  color: Mix.branco,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12), side: const BorderSide(color: Mix.linha)),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                      hoverColor: Mix.baixa,
+                      onTap: () => _abrir('e${e.id}'),
+                      child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Row(children: [
+                            const Icon(Icons.domain, size: 22, color: Mix.primaria),
+                            const SizedBox(width: 12),
+                            Expanded(child: _duas(e.nome, _contagem(d.pcs.where((p) => p.empresa == e.id)))),
+                            const Icon(Icons.chevron_right, size: 18, color: Mix.suave),
+                          ])))))
+      ]);
+    });
+  }
+
+  static String _contagem(Iterable<Pc> pcs) {
+    if (pcs.isEmpty) return 'Nenhum computador';
+    final sessoes = pcs.where((p) => p.estado == Estado.sessao).length;
+    return [
+      '${pcs.where((p) => _passa(p, 'online')).length} de ${pcs.length} online',
+      if (sessoes > 0) '$sessoes em sessão',
+    ].join(' · ');
+  }
+
   // ---------------------------------------------------------------- área principal
   Widget _miolo(bool largo) {
     final base = _doMenu(menu);
@@ -286,13 +428,14 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                 .any((x) => x.toLowerCase().contains(termo)))
         .toList();
     final pc = lista.where((p) => p.id == escolhido).firstOrNull ?? lista.firstOrNull;
+    final empresa = d.empresas.where((e) => 'e${e.id}' == menu).firstOrNull;
     final (titulo, texto) = switch (menu) {
       'todos' => ('Atendimento remoto', 'Escolha uma empresa ou um computador para iniciar o suporte.'),
       'recentes' => ('Recentes', 'Os computadores que você acessou por último.'),
       'favoritos' => ('Favoritos', 'Os computadores que você marcou com a estrela.'),
       _ => (
-          d.empresas.firstWhere((e) => 'e${e.id}' == menu).nome,
-          'Computadores cadastrados nesta empresa.'
+          empresa!.nome,
+          [_contagem(base), if (empresa.observacao.isNotEmpty) empresa.observacao].join(' · ')
         ),
     };
     final tabela = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -313,8 +456,18 @@ class _TelaTecnicoState extends State<TelaTecnico> {
       ]),
       const SizedBox(height: 24),
       if (d.aviso != null || d.tecnico == null) ...[_faixa(), const SizedBox(height: 24)],
-      _indicadores(),
-      const SizedBox(height: 24),
+      if (menu == 'todos') ...[
+        _indicadores(),
+        const SizedBox(height: 24),
+        if (d.empresas.isNotEmpty) ...[
+          const Rotulo('Empresas'),
+          const SizedBox(height: 12),
+          _cartoesDeEmpresa(termo),
+          const SizedBox(height: 24),
+          const Rotulo('Todos os computadores'),
+          const SizedBox(height: 12),
+        ],
+      ],
       if (largo)
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Expanded(flex: 8, child: tabela),

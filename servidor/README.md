@@ -11,7 +11,15 @@ Instala em um computador Windows, que precisa ficar sempre ligado:
 
 Deixe `instalar.bat`, `instalar.ps1` e `mixremote-painel.exe` na mesma pasta e abra o `instalar.bat`. Repetir a instalação mantém a chave e o cadastro.
 
+Se os programas (`MixRemoteCliente-….exe` e `MixRemoteTecnico-….exe`) estiverem nessa pasta ou em `..\programas`, a instalação cria a pasta `prontos para instalar` com cópias que já levam o endereço e a chave pública do servidor no nome do arquivo. Não troque o nome dessas cópias.
+
 O painel abre em `http://localhost:21114`, no próprio computador. O primeiro acesso cria o administrador.
+
+## Cópia de segurança e senha esquecida
+
+- Todo dia o painel guarda uma cópia do cadastro em `C:\ProgramData\MixRemote Servidor\copias` e mantém as 14 mais novas. Elas ficam no mesmo disco: copie a pasta para outro lugar de vez em quando.
+- Para voltar uma cópia: em um terminal aberto como administrador, `instalar.bat -Remover`; troque o `painel.db` pela cópia (apague também `painel.db-wal` e `painel.db-shm`) e instale de novo.
+- Esqueceu a senha do administrador: abra `nova-senha.bat` no computador do servidor. Ele mostra uma senha nova.
 
 ## Como o painel recebe os dados
 

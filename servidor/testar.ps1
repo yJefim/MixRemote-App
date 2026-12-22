@@ -55,16 +55,13 @@ switch ($Etapa) {
     Esperar 'hbbr volta a ligar' 20 { Get-Process hbbr -ErrorAction SilentlyContinue } | Out-Null
   }
   'cliente' {
-    $inst = (Get-ChildItem programas -Recurse -Filter 'MixRemoteCliente*.exe')[0].FullName
+    $inst = (Get-Item 'servidor\prontos para instalar\MixRemoteCliente--*.exe').FullName
     Start-Process $inst -ArgumentList '--silent-install'
     Esperar 'Cliente instalado' 120 { (Test-Path $exe) -and (Get-Service MixRemoteCliente -ErrorAction SilentlyContinue).Status -eq 'Running' } | Out-Null
     Start-Sleep 10
     Conferir 'não instala o RustDesk oficial' (-not (Test-Path "$env:ProgramFiles\RustDesk"))
-    $config = (Get-Content servidor\configuracao-dos-programas.txt)[-1]
-    Cliente '--config', $config | Out-Null
-    Start-Sleep 3
     $chave = (Get-Content "$dados\id_ed25519.pub" -Raw).Trim()
-    Conferir 'configuração importada' ((Cliente '--option', 'key') -eq $chave)
+    Conferir 'servidor lido do nome do arquivo' ((Cliente '--option', 'key') -eq $chave)
     $senha = 'T' + [guid]::NewGuid().ToString('N').Substring(0, 15)
     Write-Host "::add-mask::$senha"
     Conferir 'senha permanente aceita' ((Cliente '--password', $senha) -match 'Done')
@@ -88,15 +85,18 @@ switch ($Etapa) {
   }
   'tecnico' {
     $e = Get-Content $estado -Raw | ConvertFrom-Json
-    $ip = ((Get-Content servidor\configuracao-dos-programas.txt)[0] -split ': ')[1]
     Get-Process MixRemoteCliente | Where-Object MainWindowHandle -ne 0 | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+    # O Cliente precisa voltar sozinho, com a mesma senha, quando o computador reinicia.
+    Restart-Service MixRemoteCliente -Force
+    Esperar 'Cliente volta depois de reiniciar o serviço' 60 { (Cliente '--get-id') -eq $e.id } | Out-Null
+    Conferir 'cópia diária do cadastro' (Test-Path "$dados\copias\painel-*.db")
     $c = "$env:APPDATA\MixRemoteTecnico\config"
     New-Item -ItemType Directory $c -Force | Out-Null
-    [IO.File]::WriteAllText("$c\MixRemoteTecnico2.toml", "[options]`ncustom-rendezvous-server = '$ip'`nkey = '$($e.chave)'`n")
     $e2 = Invoke-RestMethod 'http://localhost:21114/tec/entrar' -Method Post -Body (@{ usuario = 'lucas'; senha = $e.painel } | ConvertTo-Json)
     Write-Host "::add-mask::$($e2.token)"
     [IO.File]::WriteAllText("$c\MixRemoteTecnico_local.toml", "[options]`nmix-token = '$($e2.token)'`nuser_info = '{`"name`":`"lucas`",`"display_name`":`"Lucas Teste`"}'`n")
-    $inst = (Get-ChildItem programas -Recurse -Filter 'MixRemoteTecnico*.exe')[0].FullName
+    # Sem nenhuma configuração: o servidor vem do nome do arquivo.
+    $inst = (Get-Item 'servidor\prontos para instalar\MixRemoteTecnico--*.exe').FullName
     Start-Process $inst; Start-Sleep 30
     Foto 'tecnico'
     $antes = Get-Date
@@ -123,6 +123,10 @@ switch ($Etapa) {
     $antes = (Get-Content "$dados\id_ed25519.pub" -Raw)
     ./servidor/instalar.ps1 -Endereco 'servidor.exemplo.invalid' | Out-Null
     Conferir 'reinstalar mantém a chave' ((Get-Content "$dados\id_ed25519.pub" -Raw) -eq $antes)
+    $nova = & "$env:ProgramFiles\MixRemote Servidor\mixremote-painel.exe" "$dados\painel.db" nova-senha | Out-String
+    $nova = [regex]::Match($nova, 'senha: (\w{14})').Groups[1].Value
+    Write-Host "::add-mask::$nova"
+    Conferir 'senha esquecida do administrador trocada' ((Painel 'entrar' @{ usuario = 'teste'; senha = $nova }) -ne $null)
     ./servidor/instalar.ps1 -Remover
     Conferir 'servidor removido' (-not (Get-Process hbbs, hbbr, mixremote-painel -ErrorAction SilentlyContinue) -and -not (Get-ScheduledTask 'MixRemote Servidor*' -ErrorAction SilentlyContinue))
   }
