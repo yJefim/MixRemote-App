@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -113,6 +113,26 @@ test("apagar a empresa não apaga o computador", async () => {
 
 test("guarda uma cópia do cadastro por dia", () => {
   assert.match(readdirSync(join(pasta, "copias")).join(), /^painel-\d{4}-\d\d-\d\d\.db$/);
+});
+
+test("cópias com data errada não tiram a de hoje, e outros arquivos ficam", async () => {
+  const outra = join(pasta, "outra"), copias = join(outra, "copias");
+  mkdirSync(copias, { recursive: true });
+  for (let dia = 10; dia < 24; dia++) writeFileSync(join(copias, `painel-2999-01-${dia}.db`), "");
+  writeFileSync(join(copias, "painel-guardar.db"), "");
+  const p = spawn(exe, [join(outra, "p.db"), String(PORTA + 1)], { stdio: "inherit" });
+  const deHoje = () => readdirSync(copias).filter((n) => /^painel-2\d{3}-/.test(n) && !n.includes("2999"));
+  for (let i = 0; i < 50 && readdirSync(copias).includes("painel-2999-01-10.db"); i++) await new Promise((r) => setTimeout(r, 100));
+  const fim = new Promise((r) => p.on("exit", r)); p.kill(); await fim;
+  assert.equal(deHoje().length, 1);
+  assert.equal(readdirSync(copias).length, 15, "14 cópias e o arquivo que não é nosso");
+  assert.ok(readdirSync(copias).includes("painel-guardar.db"));
+});
+
+test("salvar algo que outra janela apagou avisa, em vez de dizer que salvou", async () => {
+  assert.match((await adm("empresa", { id: 999, nome: "Sumiu" })).j.erro, /não existe mais/);
+  assert.match((await adm("computador", { id: "111222333", apelido: "Sumiu", empresa: null })).j.erro, /não está mais/);
+  assert.match((await adm("usuario", { id: 999, nome: "Sumiu", usuario: "sumiu" })).j.erro, /não existe mais/);
 });
 
 test("a senha esquecida do administrador pode ser trocada no computador do servidor", async () => {

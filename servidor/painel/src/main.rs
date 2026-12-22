@@ -324,10 +324,11 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
         "empresa" => {
             let (nome, obs) = (texto(v, "nome", 80), texto(v, "observacao", 400));
             if nome.is_empty() { return erro("Escreva o nome da empresa."); }
-            match numero("id") {
+            let n = match numero("id") {
                 Some(id) => c.execute("UPDATE empresas SET nome=?1, observacao=?2 WHERE id=?3", params![nome, obs, id]),
                 None => c.execute("INSERT INTO empresas (nome, observacao) VALUES (?1, ?2)", params![nome, obs]),
             }.map_err(|e| repetido(e, "Já existe uma empresa com esse nome."))?;
+            if n == 0 { return erro("Essa empresa não existe mais."); }
         }
         "empresa-apagar" => { c.execute("DELETE FROM empresas WHERE id=?1", [numero("id")])?; }
         "computador" => {
@@ -340,7 +341,8 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             if v["novo"] == true {
                 c.execute("INSERT INTO computadores (id, criado) VALUES (?1, ?2)", params![id, agora()]).map_err(|e| repetido(e, "Esse ID já está cadastrado."))?;
             }
-            c.execute("UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3", params![texto(v, "apelido", 80), empresa, id])?;
+            let n = c.execute("UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3", params![texto(v, "apelido", 80), empresa, id])?;
+            if n == 0 { return erro("Esse computador não está mais no painel."); }
         }
         "computador-apagar" => { c.execute("DELETE FROM computadores WHERE id=?1", [texto(v, "id", 24)])?; }
         "encerrar" => { c.execute("UPDATE computadores SET encerrar=1 WHERE id=?1", [texto(v, "id", 24)])?; }
@@ -356,7 +358,8 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             match numero("id") {
                 Some(id) => {
                     if id == eu.id && !ativo { return erro("Você não pode desativar o seu próprio usuário."); }
-                    c.execute("UPDATE usuarios SET nome=?1, usuario=?2, ativo=?3, senha=coalesce(?4, senha) WHERE id=?5", params![nome, usuario, ativo, s, id]).map_err(aviso)?;
+                    let n = c.execute("UPDATE usuarios SET nome=?1, usuario=?2, ativo=?3, senha=coalesce(?4, senha) WHERE id=?5", params![nome, usuario, ativo, s, id]).map_err(aviso)?;
+                    if n == 0 { return erro("Esse técnico não existe mais."); }
                     // Senha nova ou acesso desativado: quem estava dentro precisa entrar de novo.
                     if s.is_some() || !ativo {
                         c.execute("DELETE FROM entradas WHERE usuario=?1 AND token<>?2", params![id, seguranca::resumo(token)])?;
@@ -444,7 +447,7 @@ async fn main() {
     let c = banco::abrir(&banco).unwrap_or_else(|e| panic!("não abriu {banco}: {e}"));
     if std::env::args().nth(2).as_deref() == Some("nova-senha") {
         match nova_senha(&c) {
-            Ok((usuario, senha)) => println!("Usuário: {usuario}\nNova senha: {senha}\n\nEntre no painel e troque em Técnicos > Editar."),
+            Ok((usuario, senha)) => println!("Usuário: {usuario}\nNova senha: {senha}\n\nEntre no painel e troque em Técnicos > Editar.\nSe aparecer \"Muitas tentativas\", espere 15 minutos e entre com a senha nova."),
             Err(e) => { eprintln!("{e}"); std::process::exit(1) }
         }
         return;
