@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   # Um aviso de geração cancelada não pode derrubar um teste em andamento.
-  group: teste-windows-${{ github.event_name }}
+  group: teste-windows-${{ github.event_name }}-${{ github.event.workflow_run.conclusion }}
   cancel-in-progress: true
 
 jobs:
