@@ -3,7 +3,6 @@
 set -euo pipefail
 C=$OCI_TENANCY
 N=mixremote
-FORMA=VM.Standard.E2.1.Micro # Always Free
 um() { python3 -c 'import json,sys
 t=sys.stdin.read().strip()
 d=json.loads(t)["data"] if t else []
@@ -31,12 +30,19 @@ S=$(oci network subnet list -c "$C" --vcn-id "$V" | um)
 
 I=$(oci compute instance list -c "$C" --display-name $N | um)
 if [ -z "$I" ]; then
-  echo "== Máquina $FORMA"
-  IMG=$(oci compute image list -c "$C" --operating-system 'Canonical Ubuntu' --operating-system-version 24.04 --shape $FORMA --sort-by TIMECREATED --sort-order DESC --query 'data[0].id' --raw-output)
-  for A in $(oci iam availability-domain list --query 'join(`\n`, data[].name)' --raw-output); do
-    I=$(oci compute instance launch -c "$C" --availability-domain "$A" --display-name $N --shape $FORMA --image-id "$IMG" \
-      --subnet-id "$S" --assign-public-ip true --ssh-authorized-keys-file ~/.ssh/$N.pub --wait-for-state RUNNING --query data.id --raw-output 2>/tmp/erro) && break
-    tail -5 /tmp/erro
+  grep -hE '"(message|code)"' /tmp/erro 2>/dev/null || true
+  # As duas formas são Always Free. Se faltar vaga em uma, tenta a outra.
+  for FORMA in VM.Standard.E2.1.Micro VM.Standard.A1.Flex; do
+    echo "== Máquina $FORMA"
+    CFG=(); [ "$FORMA" = VM.Standard.A1.Flex ] && CFG=(--shape-config '{"ocpus":1,"memoryInGBs":6}')
+    IMG=$(oci compute image list -c "$C" --operating-system 'Canonical Ubuntu' --operating-system-version 24.04 --shape "$FORMA" --sort-by TIMECREATED --sort-order DESC --query 'data[0].id' --raw-output)
+    # shellcheck disable=SC2016
+    for A in $(oci iam availability-domain list --query 'join(`\n`, data[].name)' --raw-output); do
+      I=$(oci compute instance launch -c "$C" --availability-domain "$A" --display-name $N --shape "$FORMA" "${CFG[@]}" --image-id "$IMG" \
+        --subnet-id "$S" --assign-public-ip true --ssh-authorized-keys-file ~/.ssh/$N.pub --no-retry --wait-for-state RUNNING --query data.id --raw-output 2>/tmp/erro) && break 2
+      I=
+      grep -E '"(message|code)"' /tmp/erro || tail -3 /tmp/erro
+    done
   done
 fi
 [ -n "$I" ] || { echo "FALHOU: a máquina não foi criada."; exit 1; }
