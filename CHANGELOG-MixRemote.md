@@ -2,6 +2,11 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.1.1 (22/12/2026)
+
+- Geração: a ponte entre Flutter e Rust fica guardada, instala só o necessário e troca de espelho quando o servidor de pacotes está lento.
+- Geração: análise de todo o código Dart antes da etapa do Windows.
+
 ## beta 0.1.0 (22/12/2026)
 
 - Primeira versão do MixRemote Técnico e do MixRemote Cliente, com base no RustDesk 1.5.5.
