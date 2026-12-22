@@ -83,7 +83,8 @@ jobs:
           path: servidor
       - name: Instalar o servidor
         run: |
-          $ip = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+          $rota = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+          $ip = (Get-NetIPAddress -InterfaceIndex $rota.InterfaceIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress
           ./servidor/instalar.ps1 -Endereco $ip
           Get-Content servidor/configuracao-dos-programas.txt
       - name: Conferir o servidor

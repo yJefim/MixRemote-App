@@ -78,7 +78,7 @@ switch ($Etapa) {
     $empresa = ((Painel 'tudo').empresas | Where-Object nome -eq 'Padaria Exemplo').id
     Painel 'computador' @{ id = $id; apelido = 'Caixa 02'; empresa = $empresa } | Out-Null
     Painel 'usuario' @{ nome = 'Lucas Teste'; usuario = 'lucas'; senha = $senhaPainel } | Out-Null
-    $rede = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+    $rede = ((Get-Content servidor\configuracao-dos-programas.txt)[0] -split ': ')[1]
     $fora = try { (Invoke-WebRequest "http://${rede}:21114/" -UseBasicParsing).StatusCode } catch { [int]$_.Exception.Response.StatusCode }
     Conferir 'administração não abre pelo endereço da rede' ($fora -eq 403)
     @{ id = $id; senha = $senha; chave = $chave; painel = $senhaPainel } | ConvertTo-Json | Set-Content $estado

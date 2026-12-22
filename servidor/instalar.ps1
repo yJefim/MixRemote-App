@@ -45,12 +45,13 @@ if ($Remover) {
 if (-not (Test-Path $Painel)) { throw 'Falta o arquivo mixremote-painel.exe. Deixe-o na mesma pasta do instalar.bat.' }
 
 # Primeiro endereço de uma placa ligada que tem saída para a rede.
-$rede = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1
-$local = $rede.IPv4Address | Select-Object -First 1 -ExpandProperty IPAddress
+# (Get-NetIPConfiguration falha quando duas placas têm o mesmo índice.)
+$rede = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+$local = if ($rede) { Get-NetIPAddress -InterfaceIndex $rede.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty IPAddress }
 if (-not $Endereco) {
   Write-Host ''
   Write-Host "Endereço deste computador na rede: $local"
-  $Endereco = Read-Host 'Aperte Enter para usar esse, ou digite o endereço de internet'
+  $Endereco = Read-Host 'Aperte Enter para usar esse, ou digite outro endereço'
   if (-not $Endereco) { $Endereco = $local }
 }
 $Endereco = "$Endereco".Trim()
