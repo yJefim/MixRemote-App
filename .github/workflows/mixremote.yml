@@ -1,0 +1,302 @@
+# Gera o MixRemote Técnico e o MixRemote Cliente para Windows x64.
+# Passos extraídos de workflows-rustdesk/flutter-build.yml e bridge.yml (RustDesk 1.5.5).
+# Conferência a cada envio; geração dos programas só à mão ou em uma tag v*.
+name: MixRemote
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mixremote-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_VERSION: "1.75"
+  FLUTTER_VERSION: "3.24.5"
+  FLUTTER_BRIDGE_VERSION: "3.22.3"
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VERSION: "1.5.5"
+
+jobs:
+  segredos:
+    name: Procurar segredos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: gitleaks
+        env:
+          BASE: 36e587b
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz
+          echo "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" dir --redact --no-banner .
+          # O histórico anterior a este ponto é do próprio RustDesk, já público.
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then intervalo="$BASE..HEAD"; else intervalo="HEAD"; fi
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts="$intervalo" .
+
+  testes:
+    name: Testes do módulo (${{ matrix.variante }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        variante: [tecnico, cliente]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Testar com endereços fictícios
+        env:
+          VARIANTE: ${{ matrix.variante }}
+        run: |
+          set -a; . mixremote/exemplo.env; set +a
+          export MIXREMOTE_VARIANTE="$VARIANTE"
+          cargo test --locked -p mixremote
+
+  conferir:
+    name: Conferir a configuração
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: [segredos, testes]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PORTAL: ${{ vars.MIXREMOTE_PORTAL }}
+      HBBS: ${{ vars.MIXREMOTE_HBBS }}
+      CHAVE: ${{ vars.MIXREMOTE_CHAVE_HBBS }}
+    steps:
+      - name: Variáveis do repositório
+        run: |
+          falta=0
+          for v in PORTAL HBBS CHAVE; do
+            if [ -z "${!v}" ]; then echo "::error::Falta a variável MIXREMOTE_${v/CHAVE/CHAVE_HBBS} (Settings > Secrets and variables > Actions > Variables)"; falta=1; fi
+          done
+          exit $falta
+
+  ponte:
+    name: Ponte Flutter e Rust
+    needs: conferir
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Pacotes
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ca-certificates clang cmake curl gcc git g++ libclang-dev libgtk-3-dev llvm-dev nasm ninja-build pkg-config wget
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_BRIDGE_VERSION }}
+      - name: Gerar
+        run: |
+          cargo install cargo-expand --version 1.0.95 --locked
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          (cd flutter && flutter pub get --enforce-lockfile)
+          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ponte
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+
+  windows:
+    name: Windows x64 (${{ matrix.variante }})
+    needs: ponte
+    runs-on: windows-2022
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        variante: [tecnico, cliente]
+    env:
+      # Não são segredos: os endereços e a chave pública acompanham o programa.
+      MIXREMOTE_VARIANTE: ${{ matrix.variante }}
+      MIXREMOTE_PORTAL: ${{ vars.MIXREMOTE_PORTAL }}
+      MIXREMOTE_HBBS: ${{ vars.MIXREMOTE_HBBS }}
+      MIXREMOTE_CHAVE_HBBS: ${{ vars.MIXREMOTE_CHAVE_HBBS }}
+      MIXREMOTE_CODIGO_FONTE: ${{ github.server_url }}/${{ github.repository }}/tree/${{ github.sha }}
+      ASSINAR: ${{ secrets.MIXREMOTE_PFX_BASE64 != '' && secrets.MIXREMOTE_PFX_SENHA != '' }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ponte
+          path: ./
+
+      - name: Aplicar a marca
+        shell: bash
+        run: |
+          nome=$(python3 mixremote/preparar.py "$MIXREMOTE_VARIANTE" | tr -d '\r')
+          echo "NOME=$nome" >> "$GITHUB_ENV"
+
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Garantir o unzip para o Flutter
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+            echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+          fi
+
+      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      # https://github.com/flutter/flutter/issues/155685
+      - name: Motor do Flutter corrigido pelo RustDesk
+        run: |
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 diferente do esperado' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/* C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Correção do menu do Flutter
+        shell: bash
+        run: |
+          raiz=$(dirname "$(dirname "$(which flutter)")")
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$raiz"
+          cd "$raiz" && git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Pacotes do Flutter
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Restaurar o cache do vcpkg
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: x86_64-pc-windows-msvc
+
+      - name: Dependências do vcpkg
+        shell: bash
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        run: |
+          if ! "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" -print -exec cat {} \;
+            exit 1
+          fi
+
+      - name: Guardar o cache do vcpkg
+        if: matrix.variante == 'cliente'
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: x86_64-pc-windows-msvc
+
+      - name: Gerar o programa
+        shell: bash
+        run: |
+          recursos=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features | tr -d '\r')
+          cargo build --locked --features "$recursos" --lib --release
+          (cd flutter && flutter build windows --release --dart-define=MIXREMOTE_VARIANTE="$MIXREMOTE_VARIANTE")
+          mv flutter/build/windows/x64/runner/Release programa
+          cp target/release/deps/dylib_virtual_display.dll programa/
+          # O instalador copia a pasta inteira: o executável já precisa ter o nome final.
+          mv programa/rustdesk.exe "programa/$NOME.exe"
+          cp LICENCE programa/LICENCA-AGPL-3.0.txt
+
+      - name: Preparar a assinatura
+        if: env.ASSINAR == 'true'
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.MIXREMOTE_PFX_BASE64 }}
+          SENHA: ${{ secrets.MIXREMOTE_PFX_SENHA }}
+        run: |
+          $arquivo = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+          try {
+            [IO.File]::WriteAllBytes($arquivo, [Convert]::FromBase64String($env:PFX))
+            $senha = ConvertTo-SecureString $env:SENHA -AsPlainText -Force
+            $c = Import-PfxCertificate -FilePath $arquivo -CertStoreLocation Cert:\CurrentUser\My -Password $senha
+            "DIGITAL=$($c.Thumbprint)" >> $env:GITHUB_ENV
+          } finally { Remove-Item $arquivo -Force -ErrorAction SilentlyContinue }
+
+      - name: Assinar os arquivos do programa
+        if: env.ASSINAR == 'true'
+        shell: pwsh
+        run: ./mixremote/assinar.ps1 (Get-ChildItem programa -Recurse -Include *.exe, *.dll)
+
+      - name: Juntar em um só arquivo
+        shell: bash
+        run: |
+          # Mostra a versão e o ícone da variante também no arquivo final.
+          res=$(find flutter/build -name Runner.res | head -n 1)
+          if [ -n "$res" ]; then cp "$res" libs/portable/Runner.res; fi
+          sed -i '/dpiAware/d' res/manifest.xml
+          cd libs/portable
+          pip3 install --only-binary=:all: --require-hashes -r ../../.github/requirements/portable-pack.txt
+          python3 ./generate.py -f ../../programa/ -o . -e "../../programa/$NOME.exe"
+          mkdir -p ../../saida
+          mv ../../target/release/rustdesk-portable-packer.exe "../../saida/$NOME-$VERSION-x64.exe"
+
+      - name: Assinar o arquivo final
+        if: env.ASSINAR == 'true'
+        shell: pwsh
+        run: ./mixremote/assinar.ps1 (Get-ChildItem saida -Filter *.exe)
+
+      - name: Retirar o certificado
+        if: always() && env.DIGITAL != ''
+        shell: pwsh
+        run: Remove-Item "Cert:\CurrentUser\My\$env:DIGITAL" -DeleteKey -ErrorAction SilentlyContinue
+
+      - name: Somas de verificação
+        shell: bash
+        run: cd saida && sha256sum ./*.exe | tee "$NOME-SHA256.txt"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.NOME }}-windows-x64
+          path: saida
+          if-no-files-found: error
