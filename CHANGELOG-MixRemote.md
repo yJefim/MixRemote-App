@@ -7,7 +7,7 @@ Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 - **Empresas em abas**, no Técnico e no painel: clicar em uma empresa abre a aba dela, só com os computadores dela. As abas abertas voltam na próxima vez.
 - **Visão geral** do Técnico mostra um cartão por empresa, com quantos computadores estão online.
 - **Painel:** botão "Adicionar computadores" dentro da empresa, para marcar vários de uma vez.
-- **Programas já configurados:** o instalador do servidor cria cópias do Cliente e do Técnico que já sabem o endereço e a chave pública. Não é mais preciso preencher nada.
+- **Programas já configurados:** o instalador do servidor cria cópias do Cliente e do Técnico que já sabem o endereço e a chave pública. Não é mais preciso preencher nada, nem na instalação silenciosa.
 - **Técnico:** botão "Atualizar" quando há uma versão mais nova que a instalada.
 - **Servidor:** cópia diária do cadastro, troca da senha esquecida do administrador e ícone próprio.
 
