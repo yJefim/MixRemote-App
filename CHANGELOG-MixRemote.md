@@ -2,6 +2,12 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.7.0 (22/12/2026)
+
+- **Código do autenticador:** técnicos e administrador entram com usuário, senha e um código de 6 números do Google Autenticador ou de outro aplicativo parecido. O código é pedido no primeiro acesso e de novo a cada 7 dias, em cada computador.
+- **Celular perdido:** em Técnicos, o botão "Refazer autenticador" permite cadastrar outro. Para o administrador, use `nova-senha.bat`.
+- Todos entram de novo depois da atualização, e o MixRemote Técnico precisa ser atualizado junto com o servidor.
+
 ## beta 0.6.0 (22/12/2026)
 
 - **Perfis de acesso:** no painel, cada perfil define quais empresas o técnico vê, se ele conecta e se muda nome e empresa. O servidor confere a cada pedido. Quem já era técnico entra no perfil Técnico, que vê todas as empresas e conecta.

@@ -20,7 +20,7 @@ O painel abre em `http://localhost:21114`, no próprio computador. O primeiro ac
 - Todo dia o painel guarda uma cópia do cadastro em `C:\ProgramData\MixRemote Servidor\copias` e mantém as 14 mais novas. Elas ficam no mesmo disco: copie a pasta para outro lugar de vez em quando.
 - As cópias têm dados dos clientes e as senhas embaralhadas do administrador e dos técnicos. Quem foi desativado depois da cópia volta ativo: confira os técnicos. Guarde em um local protegido, de preferência com criptografia, e não mande por e-mail nem por mensagem. As entradas abertas não vão na cópia: depois de voltar uma, todos entram de novo.
 - Para voltar uma cópia: em um terminal aberto como administrador, `instalar.bat -Remover`; troque o `painel.db` pela cópia (apague também `painel.db-wal` e `painel.db-shm`) e instale de novo.
-- Esqueceu a senha do administrador: abra `nova-senha.bat` no computador do servidor. Ele mostra uma senha nova.
+- Esqueceu a senha do administrador: abra `nova-senha.bat` no computador do servidor. Ele mostra uma senha nova e pede para cadastrar o autenticador de novo.
 
 ## Como o painel recebe os dados
 
@@ -35,7 +35,8 @@ O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a m
 ## Segurança
 
 - Senhas guardadas com Argon2id; os códigos de entrada ficam no banco só como resumo.
-- Cinco erros de senha bloqueiam por 15 minutos. O painel confere no máximo duas senhas ao mesmo tempo.
+- Todos digitam um código do autenticador (TOTP) no primeiro acesso e a cada 7 dias, em cada computador. O mesmo código não vale duas vezes. A hora do servidor precisa estar certa. O segredo fica no `painel.db` e não vai para as cópias diárias: depois de voltar uma cópia, todos cadastram o aplicativo de novo.
+- Cinco erros de senha ou de código bloqueiam por 15 minutos. O painel confere no máximo duas senhas ao mesmo tempo.
 - O primeiro aviso de um computador fixa o identificador dele: outro programa não assume o lugar. Se o ID foi cadastrado à mão, vale quem avisar primeiro: confira o nome no Windows e, se for outro, remova e cadastre de novo.
 - Cada aparelho da rede mantém no máximo 64 conexões com o painel, e a que fica 60 segundos parada é fechada.
 - No histórico, os computadores sem empresa ocupam no máximo 100 das 500 linhas.

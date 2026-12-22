@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/mix/entrada.dart';
 import 'package:flutter_hbb/mix/estilo.dart';
 import 'package:flutter_hbb/mix/tela_cliente.dart';
 import 'package:flutter_hbb/mix/tela_tecnico.dart';
@@ -146,6 +147,42 @@ void main() {
       }
     });
   }
+
+  testWidgets('a entrada pede o código do autenticador e mostra o QR no primeiro acesso', (t) async {
+    t.view.physicalSize = const Size(700, 760);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final pedidos = <String>[];
+    await t.pumpWidget(MaterialApp(
+        home: Builder(
+            builder: (c) => TextButton(
+                onPressed: () => abrirJanela<void>(c, 'Entrar', (_) => Entrada(aoEntrar: (u, s, codigo) async {
+                      pedidos.add('$u $codigo');
+                      if (codigo.isEmpty) {
+                        final chave = 'ABCD' * 8;
+                        return Passo(falta: true, segredo: chave, endereco: 'otpauth://totp/MixRemote:bia?secret=$chave&issuer=MixRemote');
+                      }
+                      return codigo == '123456' ? const Passo() : const Passo(erro: 'Código incorreto.');
+                    })),
+                child: const Text('abrir')))));
+    await t.tap(find.text('abrir'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).first, 'bia');
+    await t.enterText(find.byType(TextField).last, 'x');
+    await t.tap(find.text('Entrar').last);
+    await t.pumpAndSettle();
+    expect(find.text(List.filled(8, 'ABCD').join(' ')), findsOneWidget);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('fotos/tecnico-codigo.png'));
+    await t.enterText(find.byType(TextField), '999999');
+    await t.tap(find.text('Entrar').last);
+    await t.pumpAndSettle();
+    expect(find.text('Código incorreto.'), findsOneWidget);
+    await t.enterText(find.byType(TextField), '123456');
+    await t.tap(find.text('Entrar').last);
+    await t.pumpAndSettle();
+    expect(find.byType(Entrada), findsNothing);
+    expect(pedidos, ['bia ', 'bia 999999', 'bia 123456']);
+  });
 
   testWidgets('a empresa abre em uma aba só com os computadores dela, e a aba fecha', (t) async {
     t.view.physicalSize = const Size(1320, 792);

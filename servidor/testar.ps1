@@ -40,6 +40,16 @@ function Painel($acao, $dados = @{}) {
   Invoke-RestMethod "http://localhost:21114/adm/$acao" -Method Post -Body $c -Headers @{ 'x-mixremote' = '1' } -WebSession $sessao
 }
 
+# Código do autenticador, como o aplicativo do celular mostra.
+function Codigo($segredo) { node servidor\painel\testes\cofre.mjs codigo $segredo }
+# Primeiro acesso: o painel devolve o segredo, e a entrada termina com o código.
+function PrimeiroAcesso($usuario, $senha, $r) {
+  Conferir "o painel pede o autenticador ($usuario)" ($r.falta -eq 'cadastro' -and $r.segredo)
+  Write-Host "::add-mask::$($r.segredo)"
+  Painel 'entrar' @{ usuario = $usuario; senha = $senha; codigo = (Codigo $r.segredo) }
+}
+function Tecnico($chave, $pedido) { ($pedido | ConvertTo-Json -Compress -Depth 4 | node servidor\painel\testes\cofre.mjs $chave | ConvertFrom-Json).v }
+
 switch ($Etapa) {
   'servidor' {
     foreach ($p in 'hbbs', 'hbbr', 'mixremote-painel') {
@@ -77,7 +87,12 @@ switch ($Etapa) {
     # O Cliente se cadastra sozinho; a empresa é escolhida no painel e chega ao técnico.
     $senhaPainel = [guid]::NewGuid().ToString('N')
     Write-Host "::add-mask::$senhaPainel"
-    Painel 'criar' @{ nome = 'Administrador de teste'; usuario = 'teste'; senha = $senhaPainel } | Out-Null
+    $r = Painel 'criar' @{ nome = 'Administrador de teste'; usuario = 'teste'; senha = $senhaPainel }
+    PrimeiroAcesso 'teste' $senhaPainel $r | Out-Null
+    # Confirma este computador por 7 dias, para as próximas etapas.
+    $aparelho = $sessao.Cookies.GetCookies('http://localhost:21114/adm')['mix-aparelho'].Value
+    Conferir 'entrada confirmada com o código' $aparelho
+    Write-Host "::add-mask::$aparelho"
     Esperar 'Cliente apareceu sozinho no painel' 60 { (Painel 'tudo').computadores | Where-Object { $_.id -eq $id -and $_.ligado } } | Out-Null
     # O hbbs, nesta mesma máquina, também usa a 21118: vale só o que o Cliente abriu.
     $portas = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' -and $_.OwningProcess -in (Get-Process MixRemoteCliente).Id }
@@ -93,7 +108,7 @@ switch ($Etapa) {
     $rede = ((Get-Content servidor\configuracao-dos-programas.txt)[0] -split ': ')[1]
     $fora = try { (Invoke-WebRequest "http://${rede}:21114/" -UseBasicParsing).StatusCode } catch { [int]$_.Exception.Response.StatusCode }
     Conferir 'administração não abre pelo endereço da rede' ($fora -eq 403)
-    @{ id = $id; senha = $senha; chave = $chave; painel = $senhaPainel } | ConvertTo-Json | Set-Content $estado
+    @{ id = $id; senha = $senha; chave = $chave; painel = $senhaPainel; aparelho = $aparelho } | ConvertTo-Json | Set-Content $estado
   }
   'tecnico' {
     $e = Get-Content $estado -Raw | ConvertFrom-Json
@@ -102,8 +117,11 @@ switch ($Etapa) {
     $c = "$env:APPDATA\MixRemoteTecnico\config"
     New-Item -ItemType Directory $c -Force | Out-Null
     # O pedido vai cifrado com a chave do servidor, como o programa faz.
-    $e2 = (@{ acao = 'entrar'; corpo = @{ usuario = 'lucas'; senha = $e.painel } } | ConvertTo-Json -Compress -Depth 4 | node servidor\painel\testes\cofre.mjs $e.chave | ConvertFrom-Json).v
-    Conferir 'técnico entra com o pedido cifrado' $e2.token
+    $e2 = Tecnico $e.chave @{ acao = 'entrar'; corpo = @{ usuario = 'lucas'; senha = $e.painel } }
+    Conferir 'só a senha não basta para o técnico' (-not $e2.token -and $e2.falta -eq 'cadastro')
+    Write-Host "::add-mask::$($e2.segredo)"
+    $e2 = Tecnico $e.chave @{ acao = 'entrar'; corpo = @{ usuario = 'lucas'; senha = $e.painel; codigo = (Codigo $e2.segredo) } }
+    Conferir 'técnico entra com o código, em pedido cifrado' $e2.token
     Write-Host "::add-mask::$($e2.token)"
     [IO.File]::WriteAllText("$c\MixRemoteTecnico_local.toml", "[options]`nmix-token = '$($e2.token)'`nuser_info = '{`"name`":`"lucas`",`"display_name`":`"Lucas Teste`"}'`n")
     # Sem nenhuma configuração: o servidor vem do nome do arquivo.
@@ -115,7 +133,8 @@ switch ($Etapa) {
     Start-Sleep 25
     Foto 'conectado'
     $cm = Esperar 'aviso de conexão aberto no Cliente' 30 { Get-CimInstance Win32_Process -Filter "Name='MixRemoteCliente.exe'" | Where-Object CommandLine -match '--cm' }
-    Painel 'entrar' @{ usuario = 'teste'; senha = $e.painel } | Out-Null
+    $sessao.Cookies.Add((New-Object Net.Cookie 'mix-aparelho', $e.aparelho, '/adm', 'localhost'))
+    Conferir 'computador confirmado entra sem código' ((Painel 'entrar' @{ usuario = 'teste'; senha = $e.painel }).nome)
     function Computador { (Painel 'tudo').computadores | Where-Object id -eq $e.id }
     Esperar 'painel mostra o técnico conectado' 30 { (Computador).tecnico -eq 'Lucas Teste' } | Out-Null
     # Tira o Técnico da frente e reabre a janela de aviso do Cliente, que se minimiza sozinha em 3 segundos.
@@ -154,7 +173,7 @@ switch ($Etapa) {
     $nova = & "$env:ProgramFiles\MixRemote Servidor\mixremote-painel.exe" "$dados\painel.db" nova-senha | Out-String
     $nova = [regex]::Match($nova, 'senha: (\w{14})').Groups[1].Value
     Write-Host "::add-mask::$nova"
-    Conferir 'senha esquecida do administrador trocada' ((Painel 'entrar' @{ usuario = 'teste'; senha = $nova }) -ne $null)
+    Conferir 'senha esquecida do administrador trocada' ((Painel 'entrar' @{ usuario = 'teste'; senha = $nova }).falta -eq 'cadastro')
     ./servidor/instalar.ps1 -Remover
     Conferir 'servidor removido' (-not (Get-Process hbbs, hbbr, mixremote-painel -ErrorAction SilentlyContinue) -and -not (Get-ScheduledTask 'MixRemote Servidor*' -ErrorAction SilentlyContinue))
   }

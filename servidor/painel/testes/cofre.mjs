@@ -1,5 +1,7 @@
 // Lado do MixRemote Técnico nos testes. nacl.min.cjs é o TweetNaCl 1.0.3 (domínio público).
 // Uso direto: echo '{"acao":"entrar","corpo":{...}}' | node cofre.mjs <chave pública> [endereço]
+//             node cofre.mjs codigo <segredo>
+import { createHmac } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 export const nacl = createRequire(import.meta.url)("./nacl.min.cjs");
@@ -17,7 +19,15 @@ export function fechar(publica, pedido) {
   const corpo = Buffer.concat([meu.publicKey, n, nacl.box.after(new TextEncoder().encode(JSON.stringify(pedido)), n, chave)]).toString("base64");
   return { corpo, abrir: (r) => { const b = new Uint8Array(Buffer.from(r, "base64")), t = nacl.box.open.after(b.slice(24), b.slice(0, 24), chave); return t && JSON.parse(new TextDecoder().decode(t)); } };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/** O que o aplicativo do celular mostra (TOTP). */
+export function codigoDe(segredo, adiante = 0) {
+  const bits = [...segredo].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+  const passo = Buffer.alloc(8); passo.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + adiante));
+  const h = createHmac("sha1", Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)))).update(passo).digest();
+  return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1e6).padStart(6, "0");
+}
+if (process.argv[2] === "codigo") console.log(codigoDe(process.argv[3]));
+else if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   let t = ""; for await (const p of process.stdin) t += p;
   const x = fechar(process.argv[2], JSON.parse(t.replace(/^\uFEFF/, "")));
   const r = await fetch(`${process.argv[3] ?? "http://127.0.0.1:21114"}/tec/pedido`, { method: "POST", body: x.corpo });

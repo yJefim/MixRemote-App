@@ -16,10 +16,11 @@ import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'estilo.dart';
+import 'entrada.dart';
 import 'janela.dart';
 import 'tela_tecnico.dart';
 
-const _token = 'mix-token', _lista = 'mix-lista';
+const _token = 'mix-token', _lista = 'mix-lista', _aparelho = 'mix-aparelho';
 final _idValido = RegExp(r'^[A-Za-z0-9_-]{6,24}$');
 
 class MixTecnico extends StatefulWidget {
@@ -189,21 +190,29 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
 
   void _entrar() {
     if (_servidor == '') return _abrirRede();
-    abrirJanela<void>(context, 'Entrar', (c) => _Entrada(aoEntrar: (usuario, senha) async {
+    abrirJanela<void>(context, 'Entrar', (c) => Entrada(aoEntrar: (usuario, senha, codigo) async {
           try {
-            final v = await _pedir('entrar',
-                corpo: {'usuario': usuario, 'senha': senha, 'programa': await bind.mainGetMyId()});
+            final v = await _pedir('entrar', corpo: {
+              'usuario': usuario,
+              'senha': senha,
+              'codigo': codigo,
+              'programa': await bind.mainGetMyId(),
+              'aparelho': bind.mainGetLocalOption(key: _aparelho),
+            });
+            if (v['falta'] != null) return Passo(falta: true, segredo: v['segredo'], endereco: v['endereco']);
+            // Confirma este computador por 7 dias. Fica guardado mesmo depois de sair.
+            await bind.mainSetLocalOption(key: _aparelho, value: v['aparelho']);
             await bind.mainSetLocalOption(key: _token, value: v['token']);
             // É o nome que o cliente vê na janela de aviso.
             await bind.mainSetLocalOption(
                 key: 'user_info', value: jsonEncode({'name': v['usuario'], 'display_name': v['nome']}));
             _atualizarTela(() => _painel = {'nome': v['nome'], 'usuario': v['usuario'], 'empresas': [], 'computadores': []});
             unawaited(_buscar());
-            return null;
+            return const Passo();
           } on _Recusado catch (e) {
-            return e.texto.isEmpty ? 'O painel recusou o pedido.' : e.texto;
+            return Passo(erro: e.texto.isEmpty ? 'O painel recusou o pedido.' : e.texto);
           } catch (_) {
-            return 'O painel não respondeu. Confira se o servidor está ligado e atualizado.';
+            return const Passo(erro: 'O painel não respondeu. Confira se o servidor está ligado e atualizado.');
           }
         }));
   }
@@ -334,58 +343,6 @@ class _Recusado implements Exception {
   final int codigo;
   final String texto;
   _Recusado(this.codigo, this.texto);
-}
-
-class _Entrada extends StatefulWidget {
-  /// Devolve o aviso de erro, ou vazio quando entrou.
-  final Future<String?> Function(String usuario, String senha) aoEntrar;
-  const _Entrada({required this.aoEntrar});
-  @override
-  State<_Entrada> createState() => _EntradaState();
-}
-
-class _EntradaState extends State<_Entrada> {
-  final _usuario = TextEditingController(), _senha = TextEditingController();
-  String? _erro;
-  bool _espera = false;
-
-  @override
-  void dispose() {
-    _usuario.dispose();
-    _senha.dispose();
-    super.dispose();
-  }
-
-  Future<void> _enviar() async {
-    if (_espera) return;
-    if (_usuario.text.trim().isEmpty || _senha.text.isEmpty) {
-      return setState(() => _erro = 'Preencha o usuário e a senha.');
-    }
-    setState(() => _espera = true);
-    final erro = await widget.aoEntrar(_usuario.text.trim(), _senha.text);
-    if (!mounted) return;
-    if (erro == null) return Navigator.of(context).pop();
-    setState(() {
-      _erro = erro;
-      _espera = false;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('Use o usuário criado para você no painel administrativo.', style: Mix.corpo(14, cor: Mix.suave)),
-        const SizedBox(height: 16),
-        TextField(controller: _usuario, autofocus: true, style: Mix.corpo(14), decoration: campo('Usuário'), onSubmitted: (_) => _enviar()),
-        const SizedBox(height: 12),
-        TextField(
-            controller: _senha,
-            obscureText: true,
-            style: Mix.corpo(14),
-            decoration: campo('Senha', erro: _erro),
-            onSubmitted: (_) => _enviar()),
-        const SizedBox(height: 20),
-        Botao(_espera ? 'Entrando...' : 'Entrar', aoClicar: _espera ? null : _enviar),
-      ]);
 }
 
 class _Editar extends StatefulWidget {

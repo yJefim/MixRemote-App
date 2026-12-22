@@ -73,6 +73,25 @@ function entrada(primeira, erro = "") {
   </main>`;
   $("form input").focus();
 }
+/** Segundo passo da entrada. No primeiro acesso, mostra o QR para o aplicativo do celular. */
+let senhaDigitada = null; // só enquanto falta o código
+function telaCodigo(v) {
+  document.title = "MixRemote · Código";
+  $("#raiz").innerHTML = `
+  <main class="min-h-screen grid place-items-center p-lg">
+    <form data-envio="codigo" class="cartao rounded-xl w-full max-w-md p-2xl flex flex-col gap-lg">
+      <img src="/arquivos/logo.png" alt="Mix Solução" class="h-16 w-auto self-start">
+      <div class="flex flex-col gap-xs"><h1 class="font-headline text-headline-lg">${v.segredo ? "Proteja o seu acesso" : "Código do autenticador"}</h1>
+        <p class="text-body-md text-on-surface-variant">${v.segredo ? "No celular, abra o Google Autenticador, ou outro parecido, toque em adicionar e leia este código." : "Abra o aplicativo autenticador no celular e digite o código do MixRemote."}</p></div>
+      ${v.segredo ? `<svg viewBox="0 0 ${Number(v.lado)} ${Number(v.lado)}" role="img" aria-label="Código QR para o aplicativo autenticador" class="w-52 h-52 self-center bg-white border border-outline-variant rounded"><path d="${esc(v.qr)}" fill="#000" shape-rendering="crispEdges"/></svg>
+      <p class="text-body-sm text-on-surface-variant">Sem câmera? Digite esta chave no aplicativo: <span class="font-mono text-mono-md text-on-surface break-words">${esc(v.segredo.replace(/.{4}(?=.)/g, "$& "))}</span></p>` : ""}
+      ${campo("codigo", "Código de 6 números", "", 'required inputmode="numeric" autocomplete="one-time-code" maxlength="7"', "Pedido de novo a cada 7 dias neste computador.")}
+      <p data-erro role="alert" class="text-body-md text-error" hidden></p>
+      <button class="bt-1">Entrar</button><button type="button" data-acao="voltar" class="bt-2">Voltar</button>
+    </form>
+  </main>`;
+  $("form input").focus();
+}
 const campo = (nome, titulo, valor = "", extra = "", ajuda = "") => `
   <label class="flex flex-col gap-xs text-label-lg">${titulo}
     <input name="${nome}" value="${esc(valor)}" class="campo" ${extra}>
@@ -274,9 +293,10 @@ function empresas() {
 }
 function tecnicos() {
   const lista = d.usuarios.filter((u) => casa(u.nome, u.usuario));
-  return topo("Técnicos", "Quem está aqui entra no MixRemote Técnico. O perfil define o que cada um vê e pode fazer.", `<button type="button" data-acao="novo-tecnico" class="bt-1">${ic("add_circle")}Novo técnico</button>`) + tabela(["Nome", "Acesso", "Última atividade", "Ação"], lista.map((u) => `
-    <tr><td class="px-md py-md">${duas(esc(u.nome), esc(u.usuario))}</td><td class="px-md py-md">${u.adm ? '<span class="selo selo-az">Administrador</span>' : u.ativo ? `<span class="selo selo-ok">${esc(perfilDe(u)?.nome ?? "Sem perfil")}</span>` : '<span class="selo selo-no">Desativado</span>'}</td><td class="px-md py-md font-mono text-mono-md">${quando(u.visto)}</td>
+  return topo("Técnicos", "Quem está aqui entra no MixRemote Técnico. O perfil define o que cada um vê e pode fazer.", `<button type="button" data-acao="novo-tecnico" class="bt-1">${ic("add_circle")}Novo técnico</button>`) + tabela(["Nome", "Acesso", "Autenticador", "Última atividade", "Ação"], lista.map((u) => `
+    <tr><td class="px-md py-md">${duas(esc(u.nome), esc(u.usuario))}</td><td class="px-md py-md">${u.adm ? '<span class="selo selo-az">Administrador</span>' : u.ativo ? `<span class="selo selo-ok">${esc(perfilDe(u)?.nome ?? "Sem perfil")}</span>` : '<span class="selo selo-no">Desativado</span>'}</td><td class="px-md py-md">${u.codigo ? '<span class="selo selo-ok">Ativo</span>' : '<span class="selo selo-at">Falta cadastrar</span>'}</td><td class="px-md py-md font-mono text-mono-md">${quando(u.visto)}</td>
       <td class="px-md py-md text-right whitespace-nowrap"><button type="button" id="et-${u.id}" data-acao="editar-tecnico" data-id="${u.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
+      ${u.codigo ? `<button type="button" id="rc-${u.id}" data-acao="refazer-codigo" data-id="${u.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Refazer autenticador</button>` : ""}
       ${u.id === d.eu ? "" : `<button type="button" data-acao="apagar-tecnico" data-id="${u.id}" class="bt-p text-error hover:bg-error-container">Apagar</button>`}</td></tr>`));
 }
 const perfilDe = (u) => d.perfis.find((p) => p.id === u.perfil);
@@ -348,6 +368,8 @@ function janelaTecnico(u) {
 const achar = (lista, id) => lista.find((x) => String(x.id) === id);
 const ACOES = {
   fechar: () => $("#janela").close(),
+  voltar: () => { senhaDigitada = null; entrada(false); },
+  "refazer-codigo": (id) => abrir("Refazer autenticador", oculto(id) + texto(`Use quando <strong>${esc(achar(d.usuarios, id).nome)}</strong> perder ou trocar o celular. As entradas abertas terminam, e o aplicativo é cadastrado de novo no próximo acesso.`), "usuario-codigo", "Refazer", 1),
   sair: async () => { await pedir("sair"); d = null; entrada(false); },
   filtrar: (id) => { filtro = id; desenhar(); },
   escolher: (id) => {
@@ -400,8 +422,13 @@ document.addEventListener("submit", async (ev) => {
       d = await pedir("tudo"); // um computador pode ter aparecido com a janela aberta
       for (const pc of ids) await pedir("computador", { id: pc, apelido: achar(d.computadores, pc)?.apelido ?? "", empresa });
       if (id) { const c = achar(d.computadores, id); await pedir("computador", { id, apelido: c?.apelido ?? "", empresa, novo: !c }); }
+    } else if (["entrar", "criar", "codigo"].includes(envio)) {
+      if (envio !== "codigo") senhaDigitada = { usuario: v.usuario, senha: v.senha };
+      const r = await pedir(envio === "criar" ? "criar" : "entrar", envio === "codigo" ? { ...senhaDigitada, codigo: v.codigo } : v);
+      if (r.falta) return telaCodigo(r);
+      senhaDigitada = null;
+      return await comecar();
     } else await pedir(envio, v);
-    if (envio === "entrar" || envio === "criar") return await comecar();
     $("#janela").close();
     await atualizar(true);
     avisar({ encerrar: "Pedido enviado ao computador." }[envio] ?? "Salvo.");

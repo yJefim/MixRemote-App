@@ -3,6 +3,7 @@
 //! `/tec/pedido`  pedidos cifrados do MixRemote Técnico;
 //! `/adm/*`  cadastro, só pelo navegador do próprio computador do servidor.
 mod banco;
+mod codigo;
 mod cofre;
 mod porta;
 mod seguranca;
@@ -23,7 +24,8 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// O Cliente avisa a cada 15 segundos. Três avisos perdidos: desligado.
 const LIGADO: i64 = 50;
-const DIAS_TECNICO: i64 = 30;
+/// O código do autenticador é pedido de novo depois deste prazo, em cada computador.
+const DIAS_CODIGO: i64 = 7;
 const HORAS_ADM: i64 = 8;
 /// Computadores que ainda não têm empresa. O limite impede que alguém na rede encha o cadastro.
 const MAX_NOVOS: i64 = 200;
@@ -196,8 +198,14 @@ async fn vaga(p: &Painel) -> Result<SemaphorePermit<'_>, Erro> {
     p.vagas.acquire().await.map_err(|_| Erro(StatusCode::SERVICE_UNAVAILABLE, "Tente de novo.".into()))
 }
 
-/// Confere usuário e senha e devolve o código de entrada. Quem chama segura uma `vaga`.
-fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<(String, Quem), Erro> {
+enum Entrada {
+    Dentro { token: String, aparelho: String, segundos: i64, nome: String, usuario: String },
+    /// A senha está certa e falta o código. No primeiro acesso, leva o que o autenticador precisa.
+    FaltaCodigo(Value),
+}
+
+/// Confere usuário, senha e código do autenticador. Quem chama segura uma `vaga`.
+fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<Entrada, Erro> {
     let (usuario, senha) = (texto(v, "usuario", 60), v["senha"].as_str().unwrap_or(""));
     let t = agora();
     // Quem erra pela rede não bloqueia o administrador, que só entra por este computador.
@@ -216,18 +224,56 @@ fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<(String, Quem)
     let certa = senha.len() <= 200 && seguranca::confere(senha, achado.as_ref().map_or(vazia, |x| &x.2));
     let recusa = || Erro(StatusCode::UNAUTHORIZED, "Usuário ou senha incorretos.".into());
     let (id, nome, guardada) = achado.filter(|_| certa).ok_or_else(recusa)?;
-    p.tentativas.acertou(&chaves);
-    let token = seguranca::novo_token();
     let c = p.banco.lock().unwrap();
     // A senha pode ter sido trocada durante a conferência: a antiga não abre mais nada.
-    c.query_row("SELECT 1 FROM usuarios WHERE id=?1 AND senha=?2 AND ativo=1", params![id, guardada], |_| Ok(())).optional()?.ok_or_else(recusa)?;
-    let prazo = if adm { HORAS_ADM * 3600 } else { DIAS_TECNICO * 86400 };
+    let (segredo, ativo, ultimo): (Option<String>, bool, i64) = c.query_row(
+        "SELECT codigo, codigo_ativo, codigo_passo FROM usuarios WHERE id=?1 AND senha=?2 AND ativo=1", params![id, guardada],
+        |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?))).optional()?.ok_or_else(recusa)?;
+    c.execute("DELETE FROM aparelhos WHERE expira<=?1", [t])?;
+    let mut aparelho = texto(v, "aparelho", 100);
+    let confiavel: Option<i64> = c.query_row("SELECT expira FROM aparelhos WHERE token=?1 AND usuario=?2",
+        params![seguranca::resumo(&aparelho), id], |l| l.get(0)).optional()?.filter(|_| ativo);
+    let expira = match (confiavel, texto(v, "codigo", 12)) {
+        (Some(e), _) => e,
+        // Pedir o código não conta como erro, mas também não zera os erros anteriores.
+        (None, digitado) if digitado.is_empty() => {
+            let falha = || Erro(StatusCode::INTERNAL_SERVER_ERROR, "Tente de novo.".into());
+            p.tentativas.devolver(&chaves);
+            if ativo { return Ok(Entrada::FaltaCodigo(json!({ "falta": "codigo" }))); }
+            // O mesmo segredo até a ativação: recarregar a tela não invalida o que o celular já leu.
+            let s = match segredo { Some(s) => s, None => codigo::novo_segredo().ok_or_else(falha)? };
+            c.execute("UPDATE usuarios SET codigo=?1 WHERE id=?2", params![s, id])?;
+            let endereco = codigo::endereco(&usuario, &s);
+            let (lado, qr) = codigo::qr(&endereco).ok_or_else(falha)?;
+            return Ok(Entrada::FaltaCodigo(json!({ "falta": "cadastro", "segredo": s, "endereco": endereco, "lado": lado, "qr": qr })));
+        }
+        (None, digitado) => {
+            let passo = segredo.and_then(|s| codigo::conferir(&s, &digitado, t, ultimo)).ok_or(Erro(StatusCode::UNAUTHORIZED,
+                "Código incorreto. Espere o próximo no aplicativo e confira se a hora do celular e a do servidor estão certas.".into()))?;
+            c.execute("UPDATE usuarios SET codigo_ativo=1, codigo_passo=?1 WHERE id=?2", params![passo, id])?;
+            aparelho = seguranca::novo_token();
+            let e = t + DIAS_CODIGO * 86400;
+            c.execute("INSERT INTO aparelhos (token, usuario, expira) VALUES (?1,?2,?3)", params![seguranca::resumo(&aparelho), id, e])?;
+            e
+        }
+    };
+    p.tentativas.acertou(&chaves);
+    let token = seguranca::novo_token();
+    // A entrada nunca dura mais que a confirmação do código.
+    let segundos = if adm { (HORAS_ADM * 3600).min(expira - t) } else { expira - t };
     let programa = texto(v, "programa", 24);
     c.execute("DELETE FROM entradas WHERE expira<?1 OR (adm=0 AND programa=?2 AND programa<>'')", params![t, programa])?;
     c.execute("INSERT INTO entradas (token, usuario, adm, programa, expira) VALUES (?1,?2,?3,?4,?5)",
-        params![seguranca::resumo(&token), id, adm, programa, t + prazo])?;
+        params![seguranca::resumo(&token), id, adm, programa, t + segundos])?;
     c.execute("UPDATE usuarios SET visto=?1 WHERE id=?2", params![t, id])?;
-    Ok((token, Quem { id, nome, usuario }))
+    Ok(Entrada::Dentro { token, aparelho, segundos, nome, usuario })
+}
+
+/// Tira todas as entradas de uma pessoa, menos a de `fica`, e os computadores já confirmados.
+fn derrubar(c: &Connection, id: i64, fica: &str) -> Result<(), Erro> {
+    c.execute("DELETE FROM entradas WHERE usuario=?1 AND token<>?2", params![id, seguranca::resumo(fica)])?;
+    c.execute("DELETE FROM aparelhos WHERE usuario=?1", [id])?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- listas
@@ -267,7 +313,10 @@ async fn tec(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> 
     let (acao, corpo, token) = (v["acao"].as_str().unwrap_or(""), &v["corpo"], v["token"].as_str().unwrap_or(""));
     let _vaga = if acao == "entrar" { Some(vaga(&p).await?) } else { None };
     let r = tokio::task::block_in_place(|| match acao {
-        "entrar" => entrar(&p, corpo, false, ip(a)).map(|(t, q)| json!({ "token": t, "nome": q.nome, "usuario": q.usuario })),
+        "entrar" => entrar(&p, corpo, false, ip(a)).map(|e| match e {
+            Entrada::Dentro { token, aparelho, nome, usuario, .. } => json!({ "token": token, "aparelho": aparelho, "nome": nome, "usuario": usuario }),
+            Entrada::FaltaCodigo(v) => v,
+        }),
         "lista" => tec_lista(&p, token),
         "computador" => tec_computador(&p, token, corpo, x.unico),
         "sair" => p.banco.lock().unwrap().execute("DELETE FROM entradas WHERE token=?1 AND adm=0", [seguranca::resumo(token)])
@@ -315,16 +364,25 @@ fn daqui(a: SocketAddr, h: &HeaderMap, pedido: bool) -> Result<(), Erro> {
     let certo = ip(a).is_loopback() && matches!(nome, "localhost" | "127.0.0.1" | "[::1]") && (!pedido || h.contains_key("x-mixremote"));
     if certo { Ok(()) } else { Err(Erro(StatusCode::FORBIDDEN, "O painel só abre no computador do servidor.".into())) }
 }
-fn token_adm(h: &HeaderMap) -> &str {
+fn cookie(h: &HeaderMap, nome: &str) -> String {
     h.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';')
-        .find_map(|x| x.trim().strip_prefix("mix=")).unwrap_or("")
+        .find_map(|x| x.trim().strip_prefix(nome)?.strip_prefix('=')).unwrap_or("").to_owned()
 }
-fn com_cookie(v: Value, token: &str, segundos: i64) -> R {
+fn com_cookies(v: Value, cookies: &[(&str, &str, i64)]) -> R {
     let mut r = axum::Json(v).into_response();
-    if let Ok(x) = HeaderValue::from_str(&format!("mix={token}; HttpOnly; SameSite=Strict; Path=/adm; Max-Age={segundos}")) {
-        r.headers_mut().insert(header::SET_COOKIE, x);
+    for (nome, valor, segundos) in cookies {
+        if let Ok(x) = HeaderValue::from_str(&format!("{nome}={valor}; HttpOnly; SameSite=Strict; Path=/adm; Max-Age={segundos}")) {
+            r.headers_mut().append(header::SET_COOKIE, x);
+        }
     }
     Ok(r)
+}
+fn entrada_adm(e: Entrada) -> R {
+    match e {
+        Entrada::Dentro { token, aparelho, segundos, nome, .. } =>
+            com_cookies(json!({ "nome": nome }), &[("mix", &token, segundos), ("mix-aparelho", &aparelho, DIAS_CODIGO * 86400)]),
+        Entrada::FaltaCodigo(v) => ok(v),
+    }
 }
 fn senha_boa(s: &str) -> Result<(), Erro> {
     if s.chars().count() < 10 { return erro("A senha precisa ter pelo menos 10 caracteres."); }
@@ -340,9 +398,10 @@ fn repetido(e: rusqlite::Error, aviso: &str) -> Erro {
 
 async fn adm(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, Path(acao): Path<String>, h: HeaderMap, b: Bytes) -> R {
     daqui(a, &h, true)?;
-    let v = if b.is_empty() { json!({}) } else { corpo(&b)? };
+    let mut v = if b.is_empty() { json!({}) } else { corpo(&b)? };
+    if v.is_object() { v["aparelho"] = json!(cookie(&h, "mix-aparelho")); }
     let _vaga = if matches!(acao.as_str(), "entrar" | "criar") { Some(vaga(&p).await?) } else { None };
-    tokio::task::block_in_place(|| adm_acao(&p, &acao, &v, token_adm(&h), ip(a)))
+    tokio::task::block_in_place(|| adm_acao(&p, &acao, &v, &cookie(&h, "mix"), ip(a)))
 }
 
 fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
@@ -365,13 +424,9 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
                 "INSERT INTO usuarios (nome, usuario, senha, adm) SELECT ?1,?2,?3,1 WHERE NOT EXISTS (SELECT 1 FROM usuarios WHERE adm=1)",
                 params![nome, usuario, s]).map_err(|e| repetido(e, "Já existe esse usuário."))?;
             if n == 0 { return erro("O administrador já foi criado."); }
-            let (t, q) = entrar(p, v, true, de)?;
-            return com_cookie(json!({ "nome": q.nome }), &t, HORAS_ADM * 3600);
+            return entrada_adm(entrar(p, v, true, de)?);
         }
-        "entrar" => {
-            let (t, q) = entrar(p, v, true, de)?;
-            return com_cookie(json!({ "nome": q.nome }), &t, HORAS_ADM * 3600);
-        }
+        "entrar" => return entrada_adm(entrar(p, v, true, de)?),
         _ => {}
     }
 
@@ -381,13 +436,13 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
     match acao {
         "sair" => {
             c.execute("DELETE FROM entradas WHERE token=?1", [seguranca::resumo(token)])?;
-            return com_cookie(json!({}), "", 0);
+            return com_cookies(json!({}), &[("mix", "", 0)]);
         }
         "tudo" => {
-            let mut b = c.prepare_cached("SELECT id, nome, usuario, adm, ativo, visto, perfil FROM usuarios ORDER BY nome COLLATE NOCASE")?;
+            let mut b = c.prepare_cached("SELECT id, nome, usuario, adm, ativo, visto, perfil, codigo_ativo FROM usuarios ORDER BY nome COLLATE NOCASE")?;
             let usuarios: Vec<Value> = b.query_map([], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?,
                 "usuario": l.get::<_, String>(2)?, "adm": l.get::<_, bool>(3)?, "ativo": l.get::<_, bool>(4)?, "visto": l.get::<_, Option<i64>>(5)?,
-                "perfil": l.get::<_, Option<i64>>(6)? })))?.collect::<Result<_, _>>()?;
+                "perfil": l.get::<_, Option<i64>>(6)?, "codigo": l.get::<_, bool>(7)? })))?.collect::<Result<_, _>>()?;
             let mut b = c.prepare_cached(
                 "SELECT id, nome, conectar, editar, todas, (SELECT json_group_array(empresa) FROM perfil_empresas WHERE perfil=perfis.id) FROM perfis ORDER BY nome COLLATE NOCASE")?;
             let perfis: Vec<Value> = b.query_map([], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?, "conectar": l.get::<_, bool>(2)?,
@@ -483,7 +538,7 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
                     if n == 0 { return erro("Esse técnico não existe mais."); }
                     // Senha nova ou acesso desativado: quem estava dentro precisa entrar de novo.
                     if s.is_some() || !ativo {
-                        c.execute("DELETE FROM entradas WHERE usuario=?1 AND token<>?2", params![id, seguranca::resumo(token)])?;
+                        derrubar(&c, id, token)?;
                     }
                 }
                 None => {
@@ -491,6 +546,12 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
                     c.execute("INSERT INTO usuarios (nome, usuario, senha, perfil) VALUES (?1,?2,?3,?4)", params![nome, usuario, s, perfil]).map_err(aviso)?;
                 }
             }
+        }
+        // Celular perdido ou trocado: a pessoa cadastra o autenticador de novo na próxima entrada.
+        "usuario-codigo" => {
+            let Some(id) = numero("id") else { return erro("Pedido inválido.") };
+            c.execute("UPDATE usuarios SET codigo=NULL, codigo_ativo=0, codigo_passo=0 WHERE id=?1", [id])?;
+            derrubar(&c, id, token)?;
         }
         "usuario-apagar" => {
             if numero("id") == Some(eu.id) { return erro("Você não pode apagar o seu próprio usuário."); }
@@ -539,8 +600,9 @@ fn nova_senha(c: &Connection) -> Result<(String, String), String> {
         .map_err(|_| "O administrador ainda não foi criado. Abra o painel para criar.".to_string())?;
     let senha: String = seguranca::novo_token().chars().filter(char::is_ascii_alphanumeric).take(14).collect();
     let s = seguranca::embaralhar(&senha).ok_or("Tente de novo.")?;
-    c.execute("UPDATE usuarios SET senha=?1, ativo=1 WHERE id=?2", params![s, id]).map_err(|e| e.to_string())?;
+    c.execute("UPDATE usuarios SET senha=?1, ativo=1, codigo=NULL, codigo_ativo=0, codigo_passo=0 WHERE id=?2", params![s, id]).map_err(|e| e.to_string())?;
     c.execute("DELETE FROM entradas WHERE usuario=?1", [id]).map_err(|e| e.to_string())?;
+    c.execute("DELETE FROM aparelhos WHERE usuario=?1", [id]).map_err(|e| e.to_string())?;
     Ok((usuario, senha))
 }
 
@@ -567,7 +629,7 @@ async fn main() {
     let c = banco::abrir(&banco).unwrap_or_else(|e| panic!("não abriu {banco}: {e}"));
     if std::env::args().nth(2).as_deref() == Some("nova-senha") {
         match nova_senha(&c) {
-            Ok((usuario, senha)) => println!("Usuário: {usuario}\nNova senha: {senha}\n\nEntre no painel e troque em Técnicos > Editar."),
+            Ok((usuario, senha)) => println!("Usuário: {usuario}\nNova senha: {senha}\n\nEntre no painel e troque em Técnicos > Editar.\nO aplicativo autenticador é cadastrado de novo na próxima entrada."),
             Err(e) => { eprintln!("{e}"); std::process::exit(1) }
         }
         return;

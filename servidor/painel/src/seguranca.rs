@@ -40,6 +40,11 @@ impl Tentativas {
         }
         true
     }
+    /// Desfaz a contagem de um pedido que não chegou a errar nada.
+    pub fn devolver(&self, chaves: &[String]) {
+        let mut m = self.0.lock().unwrap();
+        for c in chaves { if let Some(e) = m.get_mut(c) { e.0 = e.0.saturating_sub(1); } }
+    }
     pub fn acertou(&self, chaves: &[String]) {
         let mut m = self.0.lock().unwrap();
         for c in chaves { m.remove(c); }

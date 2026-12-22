@@ -43,12 +43,26 @@ PRAGMA user_version=1;
 COMMIT;
 ";
 
+/// Beta 0.7.0. `codigo` só vale depois de `codigo_ativo`; `codigo_passo` é o último usado.
+/// `aparelhos`: onde a pessoa já digitou o código nos últimos 7 dias. Todos entram de novo.
+const CODIGO: &str = "
+BEGIN;
+ALTER TABLE usuarios ADD COLUMN codigo TEXT;
+ALTER TABLE usuarios ADD COLUMN codigo_ativo INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usuarios ADD COLUMN codigo_passo INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE aparelhos (token TEXT PRIMARY KEY, usuario INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE, expira INTEGER NOT NULL);
+DELETE FROM entradas;
+PRAGMA user_version=2;
+COMMIT;
+";
+
 pub fn abrir(caminho: &str) -> Result<Connection> {
     let c = Connection::open(caminho)?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
     c.execute_batch(ESQUEMA)?;
     let versao: i64 = c.query_row("PRAGMA user_version", [], |l| l.get(0))?;
     if versao < 1 { c.execute_batch(PERFIS)?; }
+    if versao < 2 { c.execute_batch(CODIGO)?; }
     Ok(c)
 }
 
@@ -74,10 +88,10 @@ pub fn copiar(c: &Connection, banco: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Quem estava dentro no dia da cópia não volta a estar quando ela for usada.
+/// Quem estava dentro no dia da cópia não volta a estar quando ela for usada. O segredo do autenticador também não sai na cópia.
 fn sem_entradas(copia: &std::path::Path) -> Result<()> {
     let c = Connection::open(copia)?;
-    c.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA secure_delete=ON; DELETE FROM entradas;")?;
+    c.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA secure_delete=ON; DELETE FROM entradas; DELETE FROM aparelhos; UPDATE usuarios SET codigo=NULL, codigo_ativo=0, codigo_passo=0;")?;
     c.close().map_err(|(_, e)| e)
 }
 

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { connect } from "node:net";
 import { randomUUID } from "node:crypto";
-import { fechar, nacl } from "./cofre.mjs";
+import { codigoDe, fechar, nacl } from "./cofre.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -29,6 +29,23 @@ async function tecnico(acao, corpo = {}, token = "") {
   const x = fechar(publica, { acao, corpo, token }), r = x.abrir((await pedir("POST", "/tec/pedido", x.corpo)).t);
   return { s: r.s, j: r.v };
 }
+const aparelhos = {}; // por usuário, como o programa guarda
+/** Entra como o programa: se faltar o código, lê o segredo e manda de novo. */
+async function entrarTec(corpo) {
+  const completo = { aparelho: aparelhos[corpo.usuario] ?? "", ...corpo };
+  let r = await tecnico("entrar", completo);
+  if (r.j.falta === "cadastro") r = await tecnico("entrar", { ...completo, codigo: codigoDe(r.j.segredo) });
+  if (r.j.aparelho) aparelhos[corpo.usuario] = r.j.aparelho;
+  return r;
+}
+/** Administrador, com os dois cookies. */
+async function entrarAdm(acao, corpo) {
+  cookie = "";
+  let r = await adm(acao, corpo);
+  if (r.j.falta === "cadastro") r = await adm("entrar", { ...corpo, codigo: codigoDe(r.j.segredo) });
+  if (r.h["set-cookie"]) cookie = r.h["set-cookie"].map((x) => x.split(";")[0]).join("; ");
+  return r;
+}
 const tec = (token) => tecnico("lista", {}, token);
 const perfil = async (nome) => (await adm("tudo")).j.perfis.find((p) => p.nome === nome).id;
 const PC = { id: "123456789", uuid: "dXVpZC0x" };
@@ -48,10 +65,9 @@ test("primeiro acesso cria um administrador só", async () => {
   assert.equal((await adm("estado")).j.primeira, true);
   assert.equal((await adm("tudo")).s, 401);
   assert.equal((await adm("criar", { nome: "Ana", usuario: "ana", senha: "curta" })).s, 400);
-  const r = await adm("criar", { nome: "Ana Teste", usuario: "ana", senha: SENHA });
+  const r = await entrarAdm("criar", { nome: "Ana Teste", usuario: "ana", senha: SENHA });
   assert.equal(r.s, 200);
   assert.match(r.h["set-cookie"][0], /HttpOnly; SameSite=Strict/);
-  cookie = r.h["set-cookie"][0].split(";")[0];
   assert.equal((await adm("criar", { nome: "B", usuario: "b", senha: SENHA })).s, 400);
   assert.equal((await adm("tudo")).j.usuarios.length, 1);
 });
@@ -81,7 +97,7 @@ test("a empresa cadastrada chega ao técnico, e só com senha", async () => {
   assert.equal((await adm("usuario", { nome: "Lucas Teste", usuario: "lucas", senha: SENHA, perfil: await perfil("Técnico") })).s, 200);
   assert.equal((await tec("nada")).s, 401);
   assert.equal((await tecnico("entrar", { usuario: "lucas", senha: "errada" })).s, 401);
-  const e = await tecnico("entrar", { usuario: "lucas", senha: SENHA, programa: "987654321" });
+  const e = await entrarTec({ usuario: "lucas", senha: SENHA, programa: "987654321" });
   assert.equal(e.j.nome, "Lucas Teste");
   globalThis.token = e.j.token;
   assert.equal((await tec(token)).j.computadores.length, 0, "sem empresa não aparece");
@@ -188,7 +204,7 @@ test("a senha esquecida do administrador pode ser trocada no computador do servi
   const senha = /Nova senha: (\w{14})/.exec(r.stdout)[1];
   assert.equal((await adm("tudo")).s, 401, "quem estava dentro sai");
   assert.equal((await adm("entrar", { usuario: "ana", senha: SENHA })).s, 401);
-  assert.equal((await adm("entrar", { usuario: "ana", senha })).s, 200);
+  assert.equal((await entrarAdm("entrar", { usuario: "ana", senha })).s, 200);
 });
 
 test("tentativas ao mesmo tempo não passam do limite", async () => {
@@ -202,7 +218,7 @@ test("o perfil define as empresas e o que o técnico pode fazer", async () => {
   await desligar();
   await ligar(); // as tentativas do teste anterior ficam na memória
   const senha = /Nova senha: (\w{14})/.exec(spawnSync(exe, [join(pasta, "p.db"), "nova-senha"], { encoding: "utf8" }).stdout)[1];
-  cookie = (await adm("entrar", { usuario: "ana", senha })).h["set-cookie"][0].split(";")[0];
+  await entrarAdm("entrar", { usuario: "ana", senha });
   for (const nome of ["Loja A", "Loja B"]) await adm("empresa", { nome });
   const t = (await adm("tudo")).j, [a, b] = ["Loja A", "Loja B"].map((n) => t.empresas.find((e) => e.nome === n).id);
   for (const [id, empresa] of [["300000001", a], ["300000002", b]]) assert.equal((await adm("computador", { id, apelido: "PC " + id, empresa, novo: true })).s, 200);
@@ -211,7 +227,7 @@ test("o perfil define as empresas e o que o técnico pode fazer", async () => {
   assert.equal((await adm("perfil", { nome: "Só A", conectar: true, empresas: [a] })).s, 200);
   const soA = await perfil("Só A");
   assert.equal((await adm("usuario", { nome: "Bia", usuario: "bia", senha: SENHA, perfil: soA })).s, 200);
-  const token = (await tecnico("entrar", { usuario: "bia", senha: SENHA })).j.token;
+  const token = (await entrarTec({ usuario: "bia", senha: SENHA })).j.token;
   const mudar = (v) => tecnico("computador", v, token);
   let l = (await tec(token)).j;
   assert.deepEqual(l.pode, { conectar: true, editar: false });
@@ -247,7 +263,8 @@ test("a senha antiga não abre nada depois da troca, nem com uma entrada em anda
   await adm("usuario", { ...dela, senha: SENHA });
   const id = (await adm("tudo")).j.usuarios.find((u) => u.usuario === "caio").id, abertos = [];
   let fim = false;
-  const insistir = async () => { while (!fim) { const r = await tecnico("entrar", { usuario: "caio", senha: SENHA }); if (r.s !== 200) break; abertos.push(r.j.token); } };
+  const insistir = async () => { while (!fim) { const r = await tecnico("entrar", { usuario: "caio", senha: SENHA, aparelho: aparelhos.caio }); if (r.s !== 200) break; abertos.push(r.j.token); } };
+  await entrarTec({ usuario: "caio", senha: SENHA });
   const lacos = [insistir(), insistir(), insistir()];
   for (let i = 0; i < 100 && !abertos.length; i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal((await adm("usuario", { ...dela, id, senha: randomUUID() })).s, 200);
@@ -283,7 +300,7 @@ test("um aparelho da rede não prende mais de 64 conexões", { skip: !daRede && 
 });
 
 test("o pedido do técnico só abre com a chave do servidor", async () => {
-  const x = fechar(publica, { acao: "entrar", corpo: { usuario: "bia", senha: SENHA } });
+  const x = fechar(publica, { acao: "entrar", corpo: { usuario: "bia", senha: SENHA, aparelho: aparelhos.bia } });
   assert.ok(!Buffer.from(x.corpo, "base64").includes(SENHA));
   const r = await pedir("POST", "/tec/pedido", x.corpo), v = x.abrir(r.t);
   assert.equal(v.s, 200); assert.ok(!r.t.includes(v.v.token));
@@ -298,4 +315,27 @@ test("o pedido do técnico só abre com a chave do servidor", async () => {
   const m = fechar(publica, { acao: "computador", token: v.v.token, corpo: { id: "300000003", apelido: "Um", empresa: e } });
   assert.equal(m.abrir((await pedir("POST", "/tec/pedido", m.corpo)).t).s, 200);
   assert.equal(m.abrir((await pedir("POST", "/tec/pedido", m.corpo)).t).s, 400, "repetir o mesmo pedido não vale");
+});
+
+test("o código do autenticador é pedido por computador e não vale duas vezes", async () => {
+  await adm("usuario", { nome: "Davi", usuario: "davi", senha: SENHA, perfil: await perfil("Técnico") });
+  const davi = async () => (await adm("tudo")).j.usuarios.find((u) => u.usuario === "davi");
+  const eu = { usuario: "davi", senha: SENHA }, id = (await davi()).id;
+  const a = (await tecnico("entrar", eu)).j, b = (await tecnico("entrar", eu)).j;
+  assert.equal(a.token, undefined, "só com a senha não entra"); assert.equal(a.falta, "cadastro");
+  assert.equal(a.segredo, b.segredo); assert.match(a.endereco, /^otpauth:\/\/totp\/MixRemote:davi\?secret=[A-Z2-7]{32}&/);
+  assert.equal((await davi()).codigo, false);
+  assert.equal((await tecnico("entrar", { ...eu, codigo: "000000" })).s, 401);
+  const codigo = codigoDe(a.segredo), r = await tecnico("entrar", { ...eu, codigo });
+  assert.equal(r.s, 200); assert.equal((await tec(r.j.token)).s, 200); assert.equal((await davi()).codigo, true);
+  const outro = (await tecnico("entrar", eu)).j;
+  assert.deepEqual(outro, { falta: "codigo" }, "outro computador precisa do código, e o segredo não volta");
+  assert.equal((await tecnico("entrar", { ...eu, codigo })).s, 401, "o mesmo código não vale de novo");
+  assert.equal((await tecnico("entrar", { ...eu, aparelho: r.j.aparelho })).s, 200, "neste computador, sete dias sem código");
+  assert.equal((await tecnico("entrar", { usuario: "bia", senha: SENHA, aparelho: r.j.aparelho })).j.falta, "codigo", "o computador confirmado é de uma pessoa só");
+  assert.equal((await tecnico("entrar", { ...eu, codigo: codigoDe(a.segredo, 1) })).s, 200, "aceita o relógio 30 segundos adiantado");
+  assert.equal((await adm("usuario-codigo", { id })).s, 200);
+  assert.equal((await tec(r.j.token)).s, 401, "refazer o autenticador derruba as entradas");
+  const novo = (await tecnico("entrar", { ...eu, aparelho: r.j.aparelho })).j;
+  assert.equal(novo.falta, "cadastro"); assert.notEqual(novo.segredo, a.segredo);
 });
