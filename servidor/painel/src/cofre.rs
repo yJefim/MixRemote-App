@@ -3,12 +3,14 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use crypto_box::{aead::Aead, PublicKey, SalsaBox, SecretKey};
 use serde_json::Value;
-use sha2::{Digest, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 use std::path::{Path, PathBuf};
 
 /// Só o caminho: a chave é lida a cada pedido, porque o hbbs pode criá-la depois.
 pub struct Cofre(PathBuf);
 
+/// `unico` identifica o pedido para não valer duas vezes. Sai do texto cifrado e não da chave do programa: a mesma
+/// conta X25519 aceita a chave escrita de outros jeitos, e o pedido repetido pareceria novo.
 pub struct Aberto { pub pedido: Value, pub unico: [u8; 32], caixa: SalsaBox }
 
 impl Cofre {
@@ -26,10 +28,10 @@ impl Cofre {
     /// Chave pública do programa (32), número único (24) e texto cifrado, em base64.
     pub fn abrir(&self, corpo: &[u8]) -> Option<Aberto> {
         let b = STANDARD.decode(corpo.trim_ascii()).ok().filter(|b| b.len() > 56)?;
-        let unico: [u8; 32] = b[..32].try_into().ok()?;
-        let caixa = SalsaBox::new(&PublicKey::from(unico), &self.chave()?);
+        let programa: [u8; 32] = b[..32].try_into().ok()?;
+        let caixa = SalsaBox::new(&PublicKey::from(programa), &self.chave()?);
         let texto = caixa.decrypt(b[32..56].into(), &b[56..]).ok()?;
-        Some(Aberto { pedido: serde_json::from_slice(&texto).ok()?, unico, caixa })
+        Some(Aberto { pedido: serde_json::from_slice(&texto).ok()?, unico: Sha256::digest(&b[32..]).into(), caixa })
     }
 }
 

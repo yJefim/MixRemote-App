@@ -147,7 +147,7 @@ function desenhar() {
 function trocar(alvo, html) {
   if (alvo.html === html) return;
   const el = document.activeElement, { acao, id } = el.dataset;
-  const mesmo = !alvo.contains(el) ? "" : el.id ? `[id="${el.id}"]` : acao ? `[data-acao="${acao}"]${id ? `[data-id="${id}"]` : ""}` : `[href="${el.getAttribute("href")}"]`;
+  const mesmo = !alvo.contains(el) ? "" : el.id ? `[id="${CSS.escape(el.id)}"]` : acao ? `[data-acao="${acao}"]${id ? `[data-id="${CSS.escape(id)}"]` : ""}` : `[href="${el.getAttribute("href")}"]`;
   const posicao = mesmo ? [...alvo.querySelectorAll(mesmo)].indexOf(el) : 0;
   const rolagem = alvo.onde === location.hash ? [...alvo.querySelectorAll(".overflow-x-auto")].map((x) => x.scrollLeft) : null;
   const alturas = rolagem && Object.fromEntries([...alvo.querySelectorAll("[data-rola]")].map((x) => [x.dataset.rola, x.scrollTop]));

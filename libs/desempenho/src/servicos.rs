@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use windows::{
     core::{Error, HSTRING, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DISABLED, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE, ERROR_ACCESS_DENIED},
+        Foundation::{ERROR_MORE_DATA, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DISABLED, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE, ERROR_ACCESS_DENIED},
         System::Services::*,
     },
 };
@@ -52,16 +52,20 @@ pub fn listar() -> Result<Vec<Value>, String> {
     let g = gerenciador()?;
     // Alinhado em 8 bytes, como as estruturas pedem. O limite do Windows para esta chamada é 256 KB por vez.
     let mut b = vec![0u64; 32 * 1024];
-    let (mut falta, mut n, mut onde) = (0u32, 0u32, 0u32);
+    let mut onde = 0u32;
     let mut lista = Vec::new();
     loop {
+        let (mut falta, mut n) = (0u32, 0u32);
         let bytes = unsafe { std::slice::from_raw_parts_mut(b.as_mut_ptr() as *mut u8, b.len() * 8) };
         let r = unsafe {
             EnumServicesStatusExW(g.0, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL, Some(bytes), &mut falta, &mut n, Some(&mut onde), PCWSTR::null())
         };
-        if r.is_err() && (falta == 0 || n == 0) {
-            return Err(r.err().map(explicar).unwrap_or_default());
-        }
+        // Só este erro quer dizer que há mais: outro, no meio, repetiria a página anterior para sempre.
+        let mais = match r {
+            Ok(()) => false,
+            Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() && n > 0 => true,
+            Err(e) => return Err(explicar(e)),
+        };
         let itens = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW, n as usize) };
         for s in itens {
             let nome = texto(s.lpServiceName);
@@ -79,7 +83,7 @@ pub fn listar() -> Result<Vec<Value>, String> {
                 "nome": nome,
             }));
         }
-        if r.is_ok() || onde == 0 {
+        if !mais || onde == 0 {
             return Ok(lista);
         }
     }
@@ -146,8 +150,15 @@ fn parar(g: &Alca, nome: &str) -> Result<(), String> {
     }
     esperar(&s, SERVICE_STOPPED)
 }
+/// Parou ou ainda vai parar: a ordem foi aceita, mesmo que o prazo tenha acabado.
+fn parando(g: &Alca, nome: &str) -> bool {
+    abrir(g, nome, SERVICE_QUERY_STATUS).and_then(|s| estado(&s)).is_ok_and(|e| e == SERVICE_STOPPED || e == SERVICE_STOP_PENDING)
+}
 fn iniciar(g: &Alca, nome: &str) -> Result<(), String> {
     let s = abrir(g, nome, SERVICE_START | SERVICE_QUERY_STATUS)?;
+    if estado(&s)? == SERVICE_STOP_PENDING {
+        esperar(&s, SERVICE_STOPPED)?;
+    }
     match unsafe { StartServiceW(s.0, None) } {
         Err(e) if e.code() != ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => return Err(explicar(e)),
         _ => {}
@@ -157,6 +168,10 @@ fn iniciar(g: &Alca, nome: &str) -> Result<(), String> {
 
 /// Devolve os outros serviços que também foram parados (e religados, ao reiniciar).
 pub fn mudar(nome: &str, acao: Acao) -> Result<Vec<String>, String> {
+    // O Windows leria o nome só até o zero, e a lista de essenciais compararia o texto inteiro.
+    if nome.contains('\0') {
+        return Err("Nome de serviço inválido.".to_owned());
+    }
     let g = gerenciador()?;
     if acao == Acao::Iniciar {
         return iniciar(&g, nome).map(|_| Vec::new());
@@ -165,27 +180,39 @@ pub fn mudar(nome: &str, acao: Acao) -> Result<Vec<String>, String> {
     if let Some(x) = std::iter::once(nome).chain(outros.iter().map(String::as_str)).find(|x| essencial(x)) {
         return Err(format!("{x} é essencial para o Windows ou para o acesso remoto e não pode ser parado."));
     }
+    if acao == Acao::Reiniciar {
+        if let Some(x) = std::iter::once(nome).chain(outros.iter().map(String::as_str)).find(|x| inicio(&g, x) == "desativado") {
+            return Err(format!("{x} está desativado no Windows: ele pararia e não ligaria de novo."));
+        }
+    }
     let mut parados = Vec::new();
-    let mut erro = None;
+    let mut erros = Vec::new();
     for x in outros.iter().map(String::as_str).chain([nome]) {
         match parar(&g, x) {
             Ok(()) => parados.push(x.to_owned()),
             Err(e) => {
-                erro = Some(format!("{x}: {e}"));
+                let vai_parar = parando(&g, x);
+                if vai_parar && acao == Acao::Parar && x == nome {
+                    return Err(format!("{x} recebeu a ordem e ainda está parando. Confira daqui a um minuto."));
+                }
+                erros.push(format!("{x}: {e}"));
+                if vai_parar {
+                    parados.push(x.to_owned());
+                }
                 break;
             }
         }
     }
     // Ao reiniciar, ou se algo falhou no meio, o que parou volta a ligar.
-    if acao == Acao::Reiniciar || erro.is_some() {
+    if acao == Acao::Reiniciar || !erros.is_empty() {
         for x in parados.iter().rev() {
             if let Err(e) = iniciar(&g, x) {
-                erro.get_or_insert(format!("{x} parou e não ligou de novo: {e}"));
+                erros.push(format!("{x} parou e não ligou de novo: {e}"));
             }
         }
+        if erros.len() == 1 && !parados.is_empty() && !erros[0].contains("não ligou de novo") {
+            erros.push("O que parou voltou a ligar.".to_owned());
+        }
     }
-    match erro {
-        Some(e) => Err(e),
-        None => Ok(outros),
-    }
+    if erros.is_empty() { Ok(outros) } else { Err(erros.join(" ")) }
 }

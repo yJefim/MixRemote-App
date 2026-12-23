@@ -16,7 +16,7 @@ const LISTA_VELHA: i64 = 15;
 pub struct Mudanca { pub acao: i64, servico: String, fazer: String, criado: i64, entregue: Option<i64> }
 
 #[derive(Default)]
-struct Pc { listar: Option<i64>, entregue_lista: Option<i64>, lista: Option<(i64, Value)>, mudanca: Option<Mudanca>, erro: String }
+struct Pc { listar: Option<i64>, entregue_lista: Option<i64>, lista: Option<(i64, Value)>, mudanca: Option<Mudanca>, erro: String, vez: String }
 
 #[derive(Default)]
 pub struct Servicos(Mutex<HashMap<String, Pc>>);
@@ -49,27 +49,32 @@ impl Servicos {
     pub fn chama(&self, id: &str) -> bool {
         self.0.lock().unwrap().get(id).is_some_and(|p| p.listar.is_some() && p.entregue_lista.is_none() || p.mudanca.as_ref().is_some_and(|x| x.entregue.is_none()))
     }
-    /// Entrega cada pedido uma vez só.
-    pub fn buscar(&self, id: &str, t: i64) -> Value {
+    pub fn esquecer(&self, id: &str) { self.0.lock().unwrap().remove(id); }
+    /// Entrega cada pedido uma vez só. `vez` veio na resposta anterior e muda a cada busca: sem ela, alguém na rede
+    /// repetiria uma busca gravada do Cliente e gastaria o pedido no lugar dele.
+    pub fn buscar(&self, id: &str, vez: &str, t: i64) -> Value {
         let mut m = self.0.lock().unwrap();
         let Some(p) = m.get_mut(id) else { return json!({}) };
+        let certa = !p.vez.is_empty() && vez == p.vez;
+        if certa || p.vez.is_empty() { p.vez = crate::seguranca::novo_token(); }
+        if !certa { return json!({ "vez": p.vez }); }
         if let Some(x) = p.mudanca.as_mut().filter(|x| x.entregue.is_none()) {
             x.entregue = Some(t);
-            return json!({ "acao": x.acao, "servico": x.servico, "fazer": x.fazer });
+            return json!({ "acao": x.acao, "servico": x.servico, "fazer": x.fazer, "vez": p.vez });
         }
         if p.listar.is_some() && p.entregue_lista.is_none() {
             p.entregue_lista = Some(t);
-            return json!({ "listar": true });
+            return json!({ "listar": true, "vez": p.vez });
         }
-        json!({})
+        json!({ "vez": p.vez })
     }
     /// `acao`: a mudança a que o resultado responde. Devolve `true` se era mesmo a esperada.
-    pub fn resultado(&self, id: &str, acao: Option<i64>, lista: Option<Value>, erro: String, t: i64) -> bool {
+    pub fn resultado(&self, id: &str, acao: Option<i64>, vez: &str, lista: Option<Value>, erro: String, t: i64) -> bool {
         let mut m = self.0.lock().unwrap();
         let Some(p) = m.get_mut(id) else { return false };
         // Só vale resposta a algo que foi pedido.
         let mudou = acao.is_some() && p.mudanca.as_ref().is_some_and(|x| Some(x.acao) == acao && x.entregue.is_some());
-        if !mudou && p.entregue_lista.is_none() { return false; }
+        if !mudou && (acao.is_some() || p.entregue_lista.is_none() || vez != p.vez) { return false; }
         if mudou { p.mudanca = None; }
         if acao.is_none() { p.erro = erro; }
         if let Some(l) = lista { p.lista = Some((t, l)); (p.listar, p.entregue_lista) = (None, None); }
