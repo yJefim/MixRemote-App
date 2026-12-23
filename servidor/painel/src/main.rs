@@ -765,14 +765,15 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
         "computador-id" => {
             let (id, novo, t) = (texto(v, "id", 24), texto(v, "novo", 24).replace(' ', ""), agora());
             if !trocas::novo_valido(&novo) { return erro("Use de 6 a 10 números, sem começar com zero."); }
-            let pc = c.query_row("SELECT uuid, coalesce(visto,0) FROM computadores WHERE id=?1", [&id], |l| Ok((l.get::<_, String>(0)?, l.get::<_, i64>(1)?))).optional()?;
-            let Some((uuid, visto)) = pc else { return erro("Esse computador não está mais no painel.") };
+            let pc = c.query_row("SELECT uuid, coalesce(visto,0), chave IS NOT NULL FROM computadores WHERE id=?1", [&id], |l| Ok((l.get::<_, String>(0)?, l.get::<_, i64>(1)?, l.get::<_, bool>(2)?))).optional()?;
+            let Some((uuid, visto, assina)) = pc else { return erro("Esse computador não está mais no painel.") };
             if novo == id { return erro("Esse já é o ID deste computador."); }
             if p.trocas.ocupado(&id, t) || p.trocas.ocupado(&novo, t) { return erro("Já há uma troca em andamento com esse ID. Espere terminar."); }
             let dono: Option<String> = c.query_row("SELECT coalesce(nullif(apelido,''), nullif(nome,''), id) FROM computadores WHERE id=?1", [&novo], |l| l.get(0)).optional()?;
             if let Some(dono) = dono { return Err(Erro(StatusCode::BAD_REQUEST, format!("Esse ID já é do computador {dono}."))); }
             // Cadastrado à mão e nunca visto: só o cadastro muda.
             if uuid.is_empty() { banco::trocar_id(&c, &id, &novo)?; return ok(json!({ "feito": true })); }
+            if !assina { return erro("Atualize o MixRemote Cliente deste computador antes de trocar o ID."); }
             if visto < t - LIGADO { return erro("O computador precisa estar ligado para trocar o ID."); }
             if em_sessao(&c, &id)? { return erro("Há um técnico conectado. Encerre a sessão antes de trocar o ID."); }
             if p.servicos.ocupado(&id) { return erro("Há um pedido de serviço em andamento neste computador. Espere terminar."); }
