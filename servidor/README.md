@@ -59,3 +59,7 @@ cd servidor/painel
 cargo build && node --test testes/painel.test.mjs
 estilo/gerar.sh   # depois de mudar classes ou ícones da página
 ```
+
+## Atualizar para a beta 0.10.0
+
+Servidor primeiro, depois os Técnicos e por último os Clientes. O Cliente novo não funciona com o servidor antigo e recusa o Técnico antigo.
