@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS perfis (
 CREATE TABLE IF NOT EXISTS perfil_empresas (
   perfil INTEGER NOT NULL REFERENCES perfis(id) ON DELETE CASCADE,
   empresa INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE, PRIMARY KEY (perfil, empresa));
+CREATE TABLE IF NOT EXISTS pedidos_feitos (unico BLOB PRIMARY KEY, em INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS conexoes_abertas ON conexoes(computador) WHERE fim IS NULL;
 CREATE INDEX IF NOT EXISTS conexoes_inicio ON conexoes(inicio);
 ";

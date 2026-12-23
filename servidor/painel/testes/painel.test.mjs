@@ -46,6 +46,8 @@ async function entrarAdm(acao, corpo) {
   if (r.h["set-cookie"]) cookie = r.h["set-cookie"].map((x) => x.split(";")[0]).join("; ");
   return r;
 }
+/** O mesmo pedido gravado na rede, com a chave do programa escrita de outro jeito: a conta X25519 ignora o bit mais alto. */
+const outroJeito = (x) => { const b = Buffer.from(x.corpo, "base64"); b[31] ^= 128; return b.toString("base64"); };
 const tec = (token) => tecnico("lista", {}, token);
 const perfil = async (nome) => (await adm("tudo")).j.perfis.find((p) => p.nome === nome).id;
 const PC = { id: "123456789", uuid: "dXVpZC0x" };
@@ -315,6 +317,15 @@ test("o pedido do técnico só abre com a chave do servidor", async () => {
   const m = fechar(publica, { acao: "computador", token: v.v.token, corpo: { id: "300000003", apelido: "Um", empresa: e } });
   assert.equal(m.abrir((await pedir("POST", "/tec/pedido", m.corpo)).t).s, 200);
   assert.equal(m.abrir((await pedir("POST", "/tec/pedido", m.corpo)).t).s, 400, "repetir o mesmo pedido não vale");
+  assert.equal(m.abrir((await pedir("POST", "/tec/pedido", outroJeito(m))).t).s, 400, "nem com a chave escrita de outro jeito");
+  assert.equal(x.abrir((await pedir("POST", "/tec/pedido", x.corpo)).t).s, 400, "a entrada gravada não vale de novo");
+  assert.equal((await tec(v.v.token)).s, 200, "e não tira o técnico de dentro");
+  for (let i = 0; i < 9; i++) { await tecnico("entrar", { usuario: "bia", senha: "errada" }); await pedir("POST", "/tec/pedido", x.corpo); }
+  assert.equal((await tecnico("entrar", { usuario: "bia", senha: SENHA })).s, 429, "nem zera a contagem de erros");
+  const antes = cookie;
+  await desligar(); await ligar();
+  cookie = antes;
+  assert.equal(m.abrir((await pedir("POST", "/tec/pedido", m.corpo)).t).s, 400, "nem depois de reiniciar o painel");
 });
 
 test("o código do autenticador é pedido por computador e não vale duas vezes", async () => {
@@ -323,21 +334,22 @@ test("o código do autenticador é pedido por computador e não vale duas vezes"
   const eu = { usuario: "davi", senha: SENHA }, id = (await davi()).id;
   const a = (await tecnico("entrar", eu)).j, b = (await tecnico("entrar", eu)).j;
   assert.equal(a.token, undefined, "só com a senha não entra"); assert.equal(a.falta, "cadastro");
-  assert.equal(a.segredo, b.segredo); assert.match(a.endereco, /^otpauth:\/\/totp\/MixRemote:davi\?secret=[A-Z2-7]{32}&/);
+  assert.notEqual(a.segredo, b.segredo, "quem só sabe a senha não fica com o segredo que a pessoa vai cadastrar"); assert.match(a.endereco, /^otpauth:\/\/totp\/MixRemote:davi\?secret=[A-Z2-7]{32}&/);
   assert.equal((await davi()).codigo, false);
   assert.equal((await tecnico("entrar", { ...eu, codigo: "000000" })).s, 401);
-  const codigo = codigoDe(a.segredo), r = await tecnico("entrar", { ...eu, codigo });
+  assert.equal((await tecnico("entrar", { ...eu, codigo: codigoDe(a.segredo) })).s, 401, "o segredo anterior não vale mais");
+  const codigo = codigoDe(b.segredo), r = await tecnico("entrar", { ...eu, codigo });
   assert.equal(r.s, 200); assert.equal((await tec(r.j.token)).s, 200); assert.equal((await davi()).codigo, true);
   const outro = (await tecnico("entrar", eu)).j;
   assert.deepEqual(outro, { falta: "codigo" }, "outro computador precisa do código, e o segredo não volta");
   assert.equal((await tecnico("entrar", { ...eu, codigo })).s, 401, "o mesmo código não vale de novo");
   assert.equal((await tecnico("entrar", { ...eu, aparelho: r.j.aparelho })).s, 200, "neste computador, sete dias sem código");
   assert.equal((await tecnico("entrar", { usuario: "bia", senha: SENHA, aparelho: r.j.aparelho })).j.falta, "codigo", "o computador confirmado é de uma pessoa só");
-  assert.equal((await tecnico("entrar", { ...eu, codigo: codigoDe(a.segredo, 1) })).s, 200, "aceita o relógio 30 segundos adiantado");
+  assert.equal((await tecnico("entrar", { ...eu, codigo: codigoDe(b.segredo, 1) })).s, 200, "aceita o relógio 30 segundos adiantado");
   assert.equal((await adm("usuario-codigo", { id })).s, 200);
   assert.equal((await tec(r.j.token)).s, 401, "refazer o autenticador derruba as entradas");
   const novo = (await tecnico("entrar", { ...eu, aparelho: r.j.aparelho })).j;
-  assert.equal(novo.falta, "cadastro"); assert.notEqual(novo.segredo, a.segredo);
+  assert.equal(novo.falta, "cadastro"); assert.notEqual(novo.segredo, b.segredo);
 });
 
 test("serviços: só quem pode, uma vez, e só o Cliente certo executa", async () => {
@@ -352,7 +364,9 @@ test("serviços: só quem pode, uma vez, e só o Cliente certo executa", async (
   }
   const [ve, mexe] = [(await entrarTec({ usuario: "ve", senha: SENHA })).j.token, (await entrarTec({ usuario: "mexe", senha: SENHA })).j.token];
   assert.equal((await tec(mexe)).j.pode.servicos, true);
-  const cliente = async (v, quem = pc) => { const x = fechar(publica, { ...quem, ...v }), r = await pedir("POST", "/api/cliente", x.corpo); return r.s === 200 ? x.abrir(r.t).v : r.s; };
+  const meu = nacl.sign.keyPair(); let vez = Date.now(), gravado;
+  const mandar = async (v, quem = pc) => { const x = gravado = fechar(publica, { ...quem, vez: ++vez, ...v }, meu), r = await pedir("POST", "/api/cliente", x.corpo); return r.s === 200 ? x.abrir(r.t).v : r.s; };
+  const cliente = mandar;
   const lista = [{ nome: "Spooler", titulo: "Impressão", estado: "ligado", inicio: "automático", essencial: false }, { nome: "RpcSs", titulo: "RPC", estado: "ligado", essencial: true }];
   const ver = async (token) => (await tecnico("servicos", { id: pc.id }, token)).j;
   const mudar = (token, servico = "Spooler", fazer = "reiniciar") => tecnico("servico", { id: pc.id, servico, fazer }, token);
@@ -364,7 +378,11 @@ test("serviços: só quem pode, uma vez, e só o Cliente certo executa", async (
   assert.equal(await cliente({ acao: "buscar" }, { ...pc, uuid: "b3V0cm8=" }), 400, "outro programa não busca");
   assert.deepEqual(await cliente({ acao: "buscar" }), { listar: true });
   assert.deepEqual(await cliente({ acao: "buscar" }), {});
+  await mandar({ acao: "resultado", lista: [], vez: 1 });
+  assert.equal((await ver(ve)).lista, null, "uma lista gravada antes não vale");
   await cliente({ acao: "resultado", lista });
+  assert.deepEqual(await cliente({ acao: "buscar" }), {});
+  const velha = gravado;
   assert.equal((await ver(ve)).lista[0].titulo, "Impressão");
 
   assert.equal((await mudar(ve)).s, 403, "sem a permissão não muda");
@@ -373,6 +391,8 @@ test("serviços: só quem pode, uma vez, e só o Cliente certo executa", async (
   assert.equal((await mudar(mexe, "Spooler", "formatar")).s, 400);
   assert.equal((await mudar(mexe)).s, 200);
   assert.equal((await mudar(mexe)).s, 400, "um pedido por vez");
+  await pedir("POST", "/api/cliente", velha.corpo); await pedir("POST", "/api/cliente", outroJeito(velha));
+  assert.equal((await ver(ve)).mudanca.entregue, false, "uma busca gravada e repetida não gasta o pedido");
   const ordem = await cliente({ acao: "buscar" });
   assert.equal(ordem.servico, "Spooler"); assert.equal(ordem.fazer, "reiniciar");
   assert.equal((await cliente({ acao: "buscar" })).servico, undefined, "não entrega duas vezes");
@@ -386,6 +406,8 @@ test("serviços: só quem pode, uma vez, e só o Cliente certo executa", async (
   await adm("computador", { id: pc.id, empresa: null });
   assert.equal((await tecnico("servicos", { id: pc.id }, mexe)).s, 400, "fora da empresa ninguém vê");
   assert.equal((await adm("servico", { id: pc.id, servico: "Spooler", fazer: "parar" })).s, 200, "o administrador pode");
+  await cliente({ acao: "buscar" }); await adm("computador-apagar", { id: pc.id }); await api("sysinfo", { ...pc, hostname: "SRV-77" });
+  assert.equal((await adm("servicos", { id: pc.id })).j.mudanca, null, "apagar o computador esquece o pedido dele");
 });
 
 test("depois do primeiro aviso assinado, o computador só fala cifrado, em ordem e com a mesma chave", async () => {

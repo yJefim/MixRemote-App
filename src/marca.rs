@@ -155,7 +155,7 @@ pub fn atender_painel(sinal: &str) {
         let endereco = sinal.replace("/api/heartbeat", "/api/cliente");
         std::thread::spawn(move || {
             if let Err(e) = atender(&endereco) {
-                hbb_common::log::warn!("serviços: {e}");
+                hbb_common::throttled_log!(crate::common::API_LOG_INTERVAL, warn, "serviços: {e}");
             }
             ATENDENDO.store(false, Ordering::SeqCst);
         });
@@ -171,6 +171,12 @@ async fn atender(endereco: &str) -> hbb_common::ResultType<()> {
     use desempenho::servicos::{listar, mudar, Acao};
     use serde_json::json;
     use std::time::{Duration, Instant};
+    // Qualquer usuário deste computador muda o servidor nas configurações. Sem conferir com a chave gravada na
+    // instalação, ele apontaria para um painel seu e mexeria em serviços com os poderes do Windows.
+    let fixa = crate::platform::windows::get_reg("ChaveServidor");
+    if !fixa.is_empty() && fixa.trim() != crate::common::get_key(true).await.trim() {
+        return Err(hbb_common::anyhow::anyhow!("a chave do servidor não é a da instalação: instale o Cliente de novo"));
+    }
     let mut fim = Instant::now() + Duration::from_secs(60);
     while Instant::now() < fim {
         let pedido = falar(endereco, json!({ "acao": "buscar" })).await?;

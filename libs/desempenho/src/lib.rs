@@ -16,7 +16,7 @@ fn essencial(servico: &str) -> bool {
         "brokerinfrastructure", "systemeventsbroker", "coremessagingregistrar", "staterepository", "usermanager", "winmgmt",
         "cryptsvc", "trustedinstaller", "keyiso", "vaultsvc", "netlogon", "ntds", "kdc",
         "bfe", "mpssvc", "windefend", "wdnissvc", "sense", "wscsvc", "securityhealthservice", "mdcoresvc", // proteção
-        "dhcp", "dnscache", "nsi", "nlasvc", "netprofm", "wcmsvc", "wlansvc", "lanmanworkstation", // rede
+        "dhcp", "dnscache", "nsi", "nlasvc", "netprofm", "wcmsvc", "wlansvc", "wwansvc", "dot3svc", "lanmanworkstation", // rede
     ];
     LISTA.contains(&servico.to_lowercase().as_str())
 }

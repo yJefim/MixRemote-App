@@ -136,7 +136,7 @@ class _ServicosState extends State<Servicos> {
   }
 
   Widget _linha(Map s, bool ocupado) {
-    final ligado = s['estado'] == 'ligado';
+    final ligado = s['estado'] != 'parado'; // pausado também se para e reinicia
     final (cor, fundo) = switch (s['estado']) {
       'ligado' => (Mix.okTexto, Mix.okFundo),
       'parado' => (Mix.erroTexto, Mix.erroFundo),

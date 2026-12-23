@@ -49,7 +49,8 @@ impl Servicos {
     pub fn chama(&self, id: &str) -> bool {
         self.0.lock().unwrap().get(id).is_some_and(|p| p.listar.is_some() && p.entregue_lista.is_none() || p.mudanca.as_ref().is_some_and(|x| x.entregue.is_none()))
     }
-    /// Entrega cada pedido uma vez só.
+    pub fn esquecer(&self, id: &str) { self.0.lock().unwrap().remove(id); }
+    /// Entrega cada pedido uma vez só. Quem chama já conferiu a assinatura e que o pedido não é repetido.
     pub fn buscar(&self, id: &str, t: i64) -> Value {
         let mut m = self.0.lock().unwrap();
         let Some(p) = m.get_mut(id) else { return json!({}) };
@@ -69,7 +70,7 @@ impl Servicos {
         let Some(p) = m.get_mut(id) else { return false };
         // Só vale resposta a algo que foi pedido.
         let mudou = acao.is_some() && p.mudanca.as_ref().is_some_and(|x| Some(x.acao) == acao && x.entregue.is_some());
-        if !mudou && p.entregue_lista.is_none() { return false; }
+        if !mudou && (acao.is_some() || p.entregue_lista.is_none()) { return false; }
         if mudou { p.mudanca = None; }
         if acao.is_none() { p.erro = erro; }
         if let Some(l) = lista { p.lista = Some((t, l)); (p.listar, p.entregue_lista) = (None, None); }

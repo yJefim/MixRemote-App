@@ -7,6 +7,8 @@ Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 - **Avisos do Cliente cifrados e assinados:** nome do computador, usuário, desempenho, conexões e serviços não passam mais abertos na rede. Cada computador assina com a própria chave: outro aparelho não fala em nome dele, e um aviso gravado não vale de novo.
 - **Menos dados:** nomes de arquivos transferidos e alarmes do RustDesk não saem mais do computador do cliente.
 - **Painel:** avisa quando um computador ainda usa um Cliente antigo, sem cifra.
+- **Serviços, depois da revisão de segurança:** um pedido gravado na rede não vale de novo, nem depois de reiniciar o painel; o Cliente só obedece à chave do servidor gravada na instalação, que só um administrador do Windows muda; um serviço que demora a parar, ou está desativado, não fica mais parado sem aviso; internet móvel e rede cabeada autenticada entram na lista de essenciais; serviço pausado pode ser reiniciado.
+- **Autenticador, depois da revisão:** cada tela de cadastro gera um segredo novo, e repetir uma entrada gravada não zera mais a contagem de erros.
 - **Ordem da atualização:** o servidor primeiro, depois os Clientes. Um Cliente novo não funciona com o servidor antigo.
 
 ## beta 0.8.0 (22/12/2026)

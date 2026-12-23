@@ -20,7 +20,7 @@ use axum::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::{collections::VecDeque, net::{IpAddr, SocketAddr}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+use std::{net::{IpAddr, SocketAddr}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// O Cliente avisa a cada 15 segundos. Três avisos perdidos: desligado.
@@ -37,7 +37,7 @@ const MAX_POR_DIA_SEM_EMPRESA: i64 = 50;
 /// Cada conferência de senha usa 19 MB de memória.
 const MAX_CONFERENCIAS: usize = 2;
 
-struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore, cofre: cofre::Cofre, feitos: Mutex<VecDeque<[u8; 32]>>, servicos: servicos::Servicos }
+struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore, cofre: cofre::Cofre, servicos: servicos::Servicos }
 type E = State<Arc<Painel>>;
 
 struct Erro(StatusCode, String);
@@ -143,19 +143,20 @@ async fn cliente(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes)
 fn cliente_acao(p: &Painel, v: &Value, assinante: Option<&str>, de: IpAddr) -> Result<Value, Erro> {
     let t = agora();
     let c = p.banco.lock().unwrap();
-    // Assinatura presente e errada não vira "sem assinatura".
-    if assinante.is_none() && !v["pk"].is_null() { return erro("Assinatura inválida."); }
+    // Os Clientes até a beta 0.8.0 não assinam: avisam pelo caminho antigo e ficam sem a aba Serviços.
+    let Some(assinante) = assinante else { return erro("Assinatura inválida.") };
+    let assinante = Some(assinante);
     let id = conhecido(&c, v, assinante)?;
-    if let (Some(id), true) = (&id, assinante.is_some()) {
+    if let Some(id) = &id {
         let ultima: i64 = c.query_row("SELECT vez FROM computadores WHERE id=?1", [id], |l| l.get(0))?;
         let vez = v["vez"].as_i64().unwrap_or(0);
         if vez <= ultima { return Ok(json!({ "vez": ultima })); }
         c.execute("UPDATE computadores SET vez=?1 WHERE id=?2", params![vez, id])?;
     }
     match v["acao"].as_str() {
-        Some("sinal") if assinante.is_some() => return sinal(p, &c, v, de, assinante),
-        Some("dados") if assinante.is_some() => { dados(&c, v, de, assinante)?; return Ok(json!("SYSINFO_UPDATED")); }
-        Some("conexao") if assinante.is_some() => { conexao(&c, v, assinante)?; return Ok(json!("")); }
+        Some("sinal") => return sinal(p, &c, v, de, assinante),
+        Some("dados") => { dados(&c, v, de, assinante)?; return Ok(json!("SYSINFO_UPDATED")); }
+        Some("conexao") => { conexao(&c, v, assinante)?; return Ok(json!("")); }
         _ => {}
     }
     let Some(id) = id else { return erro("Computador desconhecido.") };
@@ -163,7 +164,7 @@ fn cliente_acao(p: &Painel, v: &Value, assinante: Option<&str>, de: IpAddr) -> R
     match v["acao"].as_str() {
         Some("buscar") => Ok(p.servicos.buscar(&id, t)),
         Some("resultado") => {
-            let texto_erro = texto(v, "erro", 300);
+            let texto_erro = texto(v, "erro", 600);
             let lista = v["lista"].as_array().map(|l| l.iter().take(1000).map(|s| json!({
                 "nome": texto(s, "nome", 256), "titulo": texto(s, "titulo", 256), "estado": texto(s, "estado", 10),
                 "inicio": texto(s, "inicio", 12), "essencial": s["essencial"] != false })).collect::<Vec<_>>());
@@ -171,7 +172,7 @@ fn cliente_acao(p: &Painel, v: &Value, assinante: Option<&str>, de: IpAddr) -> R
             if p.servicos.resultado(&id, n, lista.map(Value::from), texto_erro.clone(), t) {
                 let outros = texto(v, "outros", 300);
                 let resultado = if !texto_erro.is_empty() { texto_erro.clone() } else if outros.is_empty() { "Feito.".into() } else { format!("Feito. Também: {outros}.") };
-                c.execute("UPDATE acoes SET fim=?1, certo=?2, resultado=?3 WHERE id=?4", params![t, texto_erro.is_empty(), resultado, n])?;
+                c.execute("UPDATE acoes SET fim=?1, certo=?2, resultado=?3 WHERE id=?4 AND computador=?5", params![t, texto_erro.is_empty(), resultado, n, id])?;
             }
             Ok(json!({}))
         }
@@ -295,7 +296,8 @@ enum Entrada {
 }
 
 /// Confere usuário, senha e código do autenticador. Quem chama segura uma `vaga`.
-fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<Entrada, Erro> {
+/// `unico`: o pedido veio pela rede e só vale uma vez. Repetido, zeraria os erros e tiraria o técnico de dentro.
+fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr, unico: Option<[u8; 32]>) -> Result<Entrada, Erro> {
     let (usuario, senha) = (texto(v, "usuario", 60), v["senha"].as_str().unwrap_or(""));
     let t = agora();
     // Quem erra pela rede não bloqueia o administrador, que só entra por este computador.
@@ -330,8 +332,8 @@ fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<Entrada, Erro>
             let falha = || Erro(StatusCode::INTERNAL_SERVER_ERROR, "Tente de novo.".into());
             p.tentativas.devolver(&chaves);
             if ativo { return Ok(Entrada::FaltaCodigo(json!({ "falta": "codigo" }))); }
-            // O mesmo segredo até a ativação: recarregar a tela não invalida o que o celular já leu.
-            let s = match segredo { Some(s) => s, None => codigo::novo_segredo().ok_or_else(falha)? };
+            // Um segredo novo a cada vez: quem só sabe a senha não fica com o que a pessoa certa vai cadastrar.
+            let s = codigo::novo_segredo().ok_or_else(falha)?;
             c.execute("UPDATE usuarios SET codigo=?1 WHERE id=?2", params![s, id])?;
             let endereco = codigo::endereco(&usuario, &s);
             let (lado, qr) = codigo::qr(&endereco).ok_or_else(falha)?;
@@ -339,7 +341,8 @@ fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<Entrada, Erro>
         }
         (None, digitado) => {
             let passo = segredo.and_then(|s| codigo::conferir(&s, &digitado, t, ultimo)).ok_or(Erro(StatusCode::UNAUTHORIZED,
-                "Código incorreto. Espere o próximo no aplicativo e confira se a hora do celular e a do servidor estão certas.".into()))?;
+                if ativo { "Código incorreto. Espere o próximo no aplicativo e confira se a hora do celular e a do servidor estão certas." }
+                else { "Código incorreto. Se continuar, apague o MixRemote do aplicativo, volte, entre de novo e leia o novo código QR." }.into()))?;
             c.execute("UPDATE usuarios SET codigo_ativo=1, codigo_passo=?1 WHERE id=?2", params![passo, id])?;
             aparelho = seguranca::novo_token();
             let e = t + DIAS_CODIGO * 86400;
@@ -347,6 +350,7 @@ fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr) -> Result<Entrada, Erro>
             e
         }
     };
+    if let Some(u) = unico { uma_vez(&c, u, t)?; }
     p.tentativas.acertou(&chaves);
     let token = seguranca::novo_token();
     // A entrada nunca dura mais que a confirmação do código.
@@ -403,7 +407,7 @@ async fn tec(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> 
     let (acao, corpo, token) = (v["acao"].as_str().unwrap_or(""), &v["corpo"], v["token"].as_str().unwrap_or(""));
     let _vaga = if acao == "entrar" { Some(vaga(&p).await?) } else { None };
     let r = tokio::task::block_in_place(|| match acao {
-        "entrar" => entrar(&p, corpo, false, ip(a)).map(|e| match e {
+        "entrar" => entrar(&p, corpo, false, ip(a), Some(x.unico)).map(|e| match e {
             Entrada::Dentro { token, aparelho, nome, usuario, .. } => json!({ "token": token, "aparelho": aparelho, "nome": nome, "usuario": usuario }),
             Entrada::FaltaCodigo(v) => v,
         }),
@@ -429,11 +433,10 @@ fn tec_lista(p: &Painel, token: &str) -> Result<Value, Erro> {
         "empresas": empresas(&c, &pode)?, "computadores": computadores(&c, &pode, false)? }))
 }
 /// Quem gravou o pedido na rede não consegue ler, mas poderia mandar de novo.
-fn uma_vez(p: &Painel, unico: [u8; 32]) -> Result<(), Erro> {
-    let mut feitos = p.feitos.lock().unwrap();
-    if feitos.contains(&unico) { return erro("Pedido repetido."); }
-    if feitos.len() >= 10_000 { feitos.pop_front(); }
-    feitos.push_back(unico);
+/// Fica no banco, para valer também depois de reiniciar, enquanto a entrada usada no pedido puder estar aberta.
+fn uma_vez(c: &Connection, unico: [u8; 32], t: i64) -> Result<(), Erro> {
+    c.execute("DELETE FROM pedidos_feitos WHERE em<?1", [t - (DIAS_CODIGO + 1) * 86400])?;
+    if c.execute("INSERT OR IGNORE INTO pedidos_feitos (unico, em) VALUES (?1, ?2)", params![&unico[..], t])? == 0 { return erro("Pedido repetido."); }
     Ok(())
 }
 /// `mudar`: iniciar, parar ou reiniciar um serviço. Sem ele, só mostra a lista.
@@ -447,7 +450,7 @@ fn tec_servicos(p: &Painel, token: &str, v: &Value, mudar: Option<[u8; 32]>) -> 
     if ve.is_none() { return erro("Esse computador não está mais na sua lista."); }
     let Some(unico) = mudar else { return ver_servicos(p, &c, &id) };
     if !pode.servicos { return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite mexer em serviços.".into())); }
-    uma_vez(p, unico)?;
+    uma_vez(&c, unico, agora())?;
     pedir_servico(p, &c, v, &q.nome)
 }
 /// Nome e empresa do computador, por quem tem essa permissão e só dentro das empresas que vê.
@@ -455,7 +458,7 @@ fn tec_computador(p: &Painel, token: &str, v: &Value, unico: [u8; 32]) -> Result
     let c = p.banco.lock().unwrap();
     let pode = pode(&c, quem(&c, token, false)?.id)?;
     if !pode.editar { return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite mudar o computador.".into())); }
-    uma_vez(p, unico)?;
+    uma_vez(&c, unico, agora())?;
     let n = c.execute(
         "UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3 AND empresa IS NOT NULL AND EXISTS (SELECT 1 FROM empresas WHERE id=?2)
            AND (?4 OR (empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5) AND ?2 IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5)))",
@@ -533,9 +536,9 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
                 "INSERT INTO usuarios (nome, usuario, senha, adm) SELECT ?1,?2,?3,1 WHERE NOT EXISTS (SELECT 1 FROM usuarios WHERE adm=1)",
                 params![nome, usuario, s]).map_err(|e| repetido(e, "Já existe esse usuário."))?;
             if n == 0 { return erro("O administrador já foi criado."); }
-            return entrada_adm(entrar(p, v, true, de)?);
+            return entrada_adm(entrar(p, v, true, de, None)?);
         }
-        "entrar" => return entrada_adm(entrar(p, v, true, de)?),
+        "entrar" => return entrada_adm(entrar(p, v, true, de, None)?),
         _ => {}
     }
 
@@ -611,7 +614,12 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             let n = c.execute("UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3", params![texto(v, "apelido", 80), empresa, id])?;
             if n == 0 { return erro("Esse computador não está mais no painel."); }
         }
-        "computador-apagar" => { c.execute("DELETE FROM computadores WHERE id=?1", [texto(v, "id", 24)])?; }
+        "computador-apagar" => {
+            let id = texto(v, "id", 24);
+            c.execute("DELETE FROM computadores WHERE id=?1", [&id])?;
+            // O número do pedido apagado pode voltar em outro computador.
+            p.servicos.esquecer(&id);
+        }
         "encerrar" => { c.execute("UPDATE computadores SET encerrar=1 WHERE id=?1", [texto(v, "id", 24)])?; }
         "perfil" => {
             let nome = texto(v, "nome", 40);
@@ -762,7 +770,7 @@ async fn main() {
         }
         return;
     }
-    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS), cofre: cofre::Cofre::novo(&banco), feitos: Default::default(), servicos: Default::default() });
+    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS), cofre: cofre::Cofre::novo(&banco), servicos: Default::default() });
     let (copia, nome) = (p.clone(), banco.clone());
     std::thread::spawn(move || loop {
         if let Err(e) = banco::copiar(&copia.banco.lock().unwrap(), &nome) { eprintln!("cópia do cadastro: {e}"); }

@@ -77,6 +77,7 @@ switch ($Etapa) {
     Conferir 'não instala o RustDesk oficial' (-not (Test-Path "$env:ProgramFiles\RustDesk"))
     $chave = (Get-Content "$dados\id_ed25519.pub" -Raw).Trim()
     Conferir 'servidor lido do nome do arquivo' ((Cliente '--option', 'key') -eq $chave)
+    Conferir 'chave do servidor gravada na instalação' (@(Get-ItemProperty 'HKLM:\Software\MixRemoteCliente\InstallState\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MixRemoteCliente' -ErrorAction SilentlyContinue).ChaveServidor -contains $chave)
     $senha = 'T' + [guid]::NewGuid().ToString('N').Substring(0, 15)
     Write-Host "::add-mask::$senha"
     Conferir 'senha permanente aceita' ((Cliente '--password', $senha) -match 'Done')

@@ -147,7 +147,7 @@ function desenhar() {
 function trocar(alvo, html) {
   if (alvo.html === html) return;
   const el = document.activeElement, { acao, id } = el.dataset;
-  const mesmo = !alvo.contains(el) ? "" : el.id ? `[id="${el.id}"]` : acao ? `[data-acao="${acao}"]${id ? `[data-id="${id}"]` : ""}` : `[href="${el.getAttribute("href")}"]`;
+  const mesmo = !alvo.contains(el) ? "" : el.id ? `[id="${CSS.escape(el.id)}"]` : acao ? `[data-acao="${acao}"]${id ? `[data-id="${CSS.escape(id)}"]` : ""}` : `[href="${el.getAttribute("href")}"]`;
   const posicao = mesmo ? [...alvo.querySelectorAll(mesmo)].indexOf(el) : 0;
   const rolagem = alvo.onde === location.hash ? [...alvo.querySelectorAll(".overflow-x-auto")].map((x) => x.scrollLeft) : null;
   const alturas = rolagem && Object.fromEntries([...alvo.querySelectorAll("[data-rola]")].map((x) => [x.dataset.rola, x.scrollTop]));
@@ -279,8 +279,8 @@ function telaServicos(c) {
     <ul data-rola="s-${esc(c.id)}" class="flex flex-col divide-y divide-outline-variant border border-outline-variant rounded max-h-96 overflow-y-auto">${l.map((x) => `
       <li class="p-md flex flex-col gap-sm min-w-0"><div class="flex items-start justify-between gap-md"><span class="min-w-0 break-words text-title-sm">${esc(x.titulo || x.nome)}</span><span class="selo ${ESTADOS[x.estado] ?? "selo-at"}">${esc(x.estado)}</span></div>
         <span class="text-body-sm text-on-surface-variant break-words">${[esc(x.nome), esc(x.inicio)].filter(Boolean).join(" · ")}</span>
-        ${x.essencial && x.estado === "ligado" ? '<span class="text-body-sm text-on-surface-variant">Essencial: não pode ser parado</span>'
-          : `<div class="flex gap-sm">${(x.estado === "ligado" ? ["reiniciar", "parar"] : ["iniciar"]).map((f) => `<button type="button" data-acao="servico-${f}" data-id="${esc(x.nome)}" ${m || x.estado === "mudando" ? "disabled" : ""} class="bt-p border border-outline-variant hover:bg-surface-container-low disabled:opacity-50">${FAZER[f][0]}</button>`).join("")}</div>`}</li>`).join("") || `<li class="p-md text-body-md">Nenhum serviço com esse nome.</li>`}</ul></div>`;
+        ${x.essencial && x.estado !== "parado" ? '<span class="text-body-sm text-on-surface-variant">Essencial: não pode ser parado</span>'
+          : `<div class="flex gap-sm">${(x.estado === "parado" ? ["iniciar"] : ["reiniciar", "parar"]).map((f) => `<button type="button" data-acao="servico-${f}" data-id="${esc(x.nome)}" ${m || x.estado === "mudando" ? "disabled" : ""} class="bt-p border border-outline-variant hover:bg-surface-container-low disabled:opacity-50">${FAZER[f][0]}</button>`).join("")}</div>`}</li>`).join("") || `<li class="p-md text-body-md">Nenhum serviço com esse nome.</li>`}</ul></div>`;
 }
 function perguntarServico(nome, fazer) {
   const s = servicos.lista.find((x) => x.nome === nome), c = achar(d.computadores, servicos.id);
