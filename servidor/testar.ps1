@@ -195,7 +195,7 @@ switch ($Etapa) {
     FecharTecnico
     # Dez sessões do mesmo técnico ao mesmo tempo. Só há um Cliente nesta máquina: cada endereço local conta como outro computador para o Técnico.
     Start-Process $inst; Start-Sleep 12
-    1..10 | ForEach-Object { Start-Process $inst -ArgumentList '--connect', "$($e.id)@127.0.0.$($_):21116?key=$($e.chave)", '--password', $e.senha; Start-Sleep 4 }
+    1..10 | ForEach-Object { Start-Process $inst -ArgumentList '--connect', "$($e.id)@127.0.0.$($_):21116?key=$([uri]::EscapeDataString($e.chave))&password=$($e.senha)"; Start-Sleep 4 }
     Esperar 'dez conexões ao mesmo tempo' 120 { (& $abertas) -eq 10 } | Out-Null
     Start-Sleep 60
     Foto 'dez'
@@ -220,7 +220,7 @@ switch ($Etapa) {
     Conferir 'servidor removido' (-not (Get-Process hbbs, hbbr, mixremote-painel -ErrorAction SilentlyContinue) -and -not (Get-ScheduledTask 'MixRemote Servidor*' -ErrorAction SilentlyContinue))
   }
   'registros' {
-    Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'MixRemote|hbb' } | ForEach-Object { "$($_.Name) $($_.CommandLine)" -replace '(--password\s+)\S+', '$1***' }
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'MixRemote|hbb' } | ForEach-Object { "$($_.Name) $($_.CommandLine)" -replace '(--password\s+|password=)\S+', '$1***' }
     Get-ChildItem "$env:APPDATA\MixRemoteTecnico\log", "$env:APPDATA\MixRemoteCliente\log", "$env:SystemRoot\ServiceProfiles\LocalService\AppData\Roaming\MixRemoteCliente\log" -Recurse -Filter *.log -ErrorAction SilentlyContinue |
       ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
   }
