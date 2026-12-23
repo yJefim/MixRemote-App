@@ -2,6 +2,12 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.10.1 (23/12/2026)
+
+- **Serviços:** ao reiniciar, a tela mostra só "Feito.", sem citar os outros serviços que o Windows reiniciou junto. Eles continuam no histórico. Ao parar, continuam citados, porque ficam desligados.
+- **Painel:** os computadores aparecem em cartões, com o sistema, o nome, a empresa, o ID e a situação. Cinza é quem está desligado. O IP e o último sinal ficam no detalhe, ao clicar.
+- Muda só o servidor: o Técnico e o Cliente da beta 0.10.0 continuam servindo.
+
 ## beta 0.10.0 (22/12/2026)
 
 - **Inclui a beta 0.9.0**, que não saiu separada: avisos do Cliente cifrados e assinados, e as correções da revisão de segurança dos serviços e do autenticador.

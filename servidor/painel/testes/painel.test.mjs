@@ -400,7 +400,7 @@ test("serviços: só quem pode, uma vez, e só o Cliente certo executa", async (
   assert.equal((await ver(ve)).mudanca.entregue, true, "resultado de outro pedido não vale");
   await cliente({ acao: "resultado", n: ordem.acao, outros: "Fax", lista });
   const v = await ver(ve);
-  assert.equal(v.mudanca, null); assert.equal(v.ultima.certo, true); assert.equal(v.ultima.resultado, "Feito. Também: Fax."); assert.equal(v.ultima.quem, "Mexe");
+  assert.equal(v.mudanca, null); assert.equal(v.ultima.certo, true); assert.equal(v.ultima.resultado, "Feito.", "a tela não cita os dependentes reiniciados"); assert.equal(v.ultima.quem, "Mexe");
   const a = (await adm("acoes")).j[0];
   assert.equal(a.quem, "Mexe"); assert.equal(a.empresa, "Loja S"); assert.equal(a.fazer, "reiniciar");
   await adm("computador", { id: pc.id, empresa: null });

@@ -218,7 +218,11 @@ fn ver_servicos(p: &Painel, c: &Connection, id: &str) -> Result<Value, Erro> {
     let ultima = c.query_row("SELECT id, servico, fazer, certo, resultado, quem, inicio FROM acoes WHERE computador=?1 AND fim IS NOT NULL ORDER BY id DESC LIMIT 1", [id], |l|
         Ok(json!({ "id": l.get::<_, i64>(0)?, "servico": l.get::<_, String>(1)?, "fazer": l.get::<_, String>(2)?, "certo": l.get::<_, bool>(3)?,
             "resultado": l.get::<_, String>(4)?, "quem": l.get::<_, String>(5)?, "inicio": l.get::<_, i64>(6)? }))).optional()?;
-    v["ultima"] = json!(ultima);
+    v["ultima"] = json!(ultima.map(|mut u: Value| {
+        // Ao reiniciar, os dependentes já voltaram a ligar: citá-los só confunde. Eles ficam no histórico.
+        if u["certo"] == true && u["fazer"] == "reiniciar" { u["resultado"] = json!("Feito."); }
+        u
+    }));
     v["agora"] = json!(t);
     Ok(v)
 }

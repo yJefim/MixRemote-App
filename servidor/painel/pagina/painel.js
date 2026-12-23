@@ -176,7 +176,6 @@ const tabela = (colunas, linhas) => `<div class="bg-surface-container-lowest bor
 const duas = (a, b, classe = "text-body-sm text-on-surface-variant") => `<div class="flex flex-col"><span class="text-title-sm">${a}</span><span class="${classe}">${b}</span></div>`;
 
 const empresaDe = (c) => d.empresas.find((e) => e.id === c.empresa);
-const selo = (c) => (c.tecnico !== null ? '<span class="selo selo-az">Em sessão</span>' : c.ligado ? '<span class="selo selo-ok">Online</span>' : c.visto ? '<span class="selo selo-no">Offline</span>' : '<span class="selo selo-at">Aguardando</span>');
 const casa = (...t) => t.join(" ").toLocaleLowerCase("pt-BR").includes(busca.toLocaleLowerCase("pt-BR").trim());
 
 // ------------------------------------------------------------ visão geral
@@ -207,18 +206,24 @@ function listaPcs(todos, nada) {
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-xl items-start">
     <section class="xl:col-span-8 flex flex-col gap-md min-w-0">
       <div class="flex flex-wrap items-center gap-sm">${FILTROS.map(([k, nome, f]) => `<button type="button" id="f-${k}" data-acao="filtrar" data-id="${k}" aria-pressed="${filtro === k}" class="bt-p ${filtro === k ? "bg-primary text-on-primary" : "bg-surface-container-lowest border border-outline-variant text-on-surface-variant hover:text-on-surface"}">${nome} (${todos.filter(f).length})</button>`).join("")}
-        <span class="ml-auto text-body-sm text-on-surface-variant">Clique em uma linha para ver mais</span></div>
-      ${lista.length ? tabela(["Dispositivo", aba ? "IP" : "Empresa / IP", "Status", "Último sinal", "Ação"], lista.map((c) => `
-        <tr data-acao="escolher" data-id="${esc(c.id)}" class="cursor-pointer hover:bg-surface-container-low ${c.id === escolhido ? "bg-surface-container-low" : ""}">
-          <td class="px-md py-md"><button type="button" id="c-${esc(c.id)}" data-acao="escolher" data-id="${esc(c.id)}" ${c.id === escolhido ? 'aria-current="true"' : ""} class="text-left">${duas(esc(nomePc(c)), `ID ${esc(idBonito(c.id))}`, "text-body-sm text-on-surface-variant tabular-nums")}</button></td>
-          <td class="px-md py-md"><div class="flex flex-col">${aba ? "" : empresaDe(c) ? `<a href="#empresas/${c.empresa}" class="text-body-sm text-primary hover:underline">${esc(empresaDe(c).nome)}</a>` : `<span class="text-body-sm text-warning">Escolha a empresa</span>`}<span class="font-mono text-mono-md text-on-surface-variant">${esc(c.ip || "—")}</span></div></td>
-          <td class="px-md py-md">${selo(c)}</td>
-          <td class="px-md py-md font-mono text-mono-md whitespace-nowrap">${quando(c.visto)}</td>
-          <td class="px-md py-md text-right"><button type="button" id="e-${esc(c.id)}" data-acao="editar-computador" data-id="${esc(c.id)}" class="bt-p ${c.empresa ? "border border-outline-variant hover:bg-surface-container-low" : "bg-primary text-on-primary hover:bg-primary-container"}">${c.empresa ? "Editar" : "Organizar"}</button></td>
-        </tr>`)) : vazio("Nenhum computador encontrado com essa busca ou filtro.")}
+        <span class="ml-auto text-body-sm text-on-surface-variant">Clique em um computador para ver mais</span></div>
+      ${lista.length ? `<ul class="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-md">${lista.map(cartaoPc).join("")}</ul>` : vazio("Nenhum computador encontrado com essa busca ou filtro.")}
     </section>
     ${inspetor(todos.find((c) => c.id === escolhido))}
   </div>`;
+}
+/** Um computador: sistema e nome em cima, situação e ID embaixo. O fundo colorido é só de quem está ligado. */
+function cartaoPc(c) {
+  const android = /android/i.test(c.sistema), e = empresaDe(c), id = esc(c.id);
+  const fundo = !c.ligado ? "bg-surface-container-high text-on-surface-variant" : android ? "bg-secondary text-on-secondary" : "bg-primary text-on-primary";
+  const [ponto, situacao] = c.tecnico !== null ? ["bg-primary", "Em sessão"] : c.ligado ? ["bg-success", "Online"] : c.visto ? ["bg-error", "Offline"] : ["bg-warning", "Aguardando"];
+  return `<li data-acao="escolher" data-id="${id}" class="cartao overflow-hidden flex flex-col cursor-pointer hover:border-primary ${c.id === escolhido ? "ring-2 ring-primary border-primary" : ""}">
+    <button type="button" id="c-${id}" data-acao="escolher" data-id="${id}" ${c.id === escolhido ? 'aria-current="true"' : ""} class="grande ${fundo} flex-1 min-h-[136px] p-md flex flex-col items-center justify-center gap-xs text-center min-w-0">
+      ${android ? ic("android") : ic("desktop_windows")}<span class="w-full text-title-sm break-words">${esc(nomePc(c))}</span>
+      ${aba ? "" : `<span class="w-full text-body-sm break-words">${e ? esc(e.nome) : "Sem empresa"}</span>`}</button>
+    <div class="p-md flex items-center justify-between gap-sm"><div class="flex flex-col min-w-0">
+      <span class="text-title-sm tabular-nums whitespace-nowrap">${esc(idBonito(c.id))}</span><span class="flex items-center gap-xs text-body-sm text-on-surface-variant"><span class="w-2 h-2 rounded-full shrink-0 ${ponto}"></span>${situacao}</span></div>
+      <button type="button" id="e-${id}" data-acao="editar-computador" data-id="${id}" class="bt-p ${e ? "border border-outline-variant hover:bg-surface-container-low" : "bg-primary text-on-primary hover:bg-primary-container"}">${e ? "Editar" : "Organizar"}</button></div></li>`;
 }
 function inspetor(c) {
   if (!c) return "";

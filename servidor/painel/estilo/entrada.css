@@ -20,6 +20,8 @@
   }
   .rotulo { @apply font-mono text-mono-eyebrow uppercase text-on-surface-variant; }
   .i { @apply inline-block w-5 h-5 shrink-0; fill: currentColor; }
+  .grande .i { @apply w-12 h-12; }
+  .grande:focus-visible { outline-offset: -4px; outline-color: currentColor; }
   .bt { @apply inline-flex items-center justify-center gap-sm px-lg py-sm rounded font-body text-label-lg transition-colors duration-state-change; }
   .bt-1 { @apply bt bg-primary text-on-primary hover:bg-primary-container; }
   .bt-2 { @apply bt bg-surface-container-lowest text-on-surface border border-outline-variant hover:bg-surface-container-low; }
