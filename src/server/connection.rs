@@ -450,6 +450,8 @@ pub struct Connection<'a> {
     // Authentication retries may update credentials, but not the requested session scope.
     // A digest, so no peer-controlled strings are retained.
     login_scope: Option<[u8; 32]>,
+    /// MixRemote: nome do técnico que o painel autorizou nesta conexão.
+    mix_autorizado: Option<String>,
     peer_argb: u32,
     session_last_recv_time: Option<Arc<Mutex<Instant>>>,
     chat_unanswered: bool,
@@ -681,6 +683,7 @@ impl Connection<'_> {
             controlled_context,
             lr: Default::default(),
             login_scope: None,
+            mix_autorizado: None,
             peer_argb: 0u32,
             session_last_recv_time: None,
             chat_unanswered: false,
@@ -1600,6 +1603,41 @@ impl Connection<'_> {
             json!({ "id": self.lr.my_id.clone(), "ip": self.ip.clone(), "name": self.lr.my_name.clone() }),
         );
         false
+    }
+
+    /// MixRemote: antes de olhar a senha, o painel confirma que esta conexão foi autorizada para um técnico.
+    /// Vale para todas as formas de entrar, inclusive o aceite na tela e a troca de lados.
+    async fn check_mix_bilhete(&mut self) -> bool {
+        if self.mix_autorizado.is_none() && crate::marca::exige_bilhete() {
+            let (failure, res) = self.check_failure(FAILURE_IDX_ID_WHITELIST).await;
+            if !res {
+                self.sent_final_message = true;
+                return false;
+            }
+            let bilhete = self.lr.mix_bilhete.clone();
+            match crate::marca::conferir_bilhete(&bilhete, self.inner.id()).await {
+                Ok(Some(nome)) => {
+                    // A right ticket clears the budget: technicians behind one address share it.
+                    self.update_failure(failure, true, FAILURE_IDX_ID_WHITELIST);
+                    self.mix_autorizado = Some(nome);
+                }
+                Ok(None) => {
+                    self.update_failure(failure, false, FAILURE_IDX_ID_WHITELIST);
+                    self.send_login_error_before_close("Conexão não autorizada pelo servidor da Mix Solução. Atualize o MixRemote Técnico e entre de novo.").await;
+                    return false;
+                }
+                Err(e) => {
+                    log::warn!("autorização: {e}");
+                    self.send_login_error_before_close("O computador do cliente não conseguiu confirmar a autorização com o servidor. Tente de novo.").await;
+                    return false;
+                }
+            }
+        }
+        // O nome que o cliente vê é o do cadastro, e não o que o programa informou.
+        if let Some(nome) = &self.mix_autorizado {
+            self.lr.my_name = nome.clone();
+        }
+        true
     }
 
     // What `check_failure` consults: the source address, plus shared IPv6 prefixes.
@@ -3098,9 +3136,11 @@ impl Connection<'_> {
                 return true;
             }
             self.reset_session_scope_for_login();
-            if !self.check_id_whitelist().await {
+            if !self.check_id_whitelist().await || !self.check_mix_bilhete().await {
                 return false;
             }
+            let mut lr = lr;
+            lr.my_name = self.lr.my_name.clone();
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
                     if !Self::permission(
@@ -3349,7 +3389,7 @@ impl Connection<'_> {
                             self.handle_login_request_without_validation(&lr).await;
                             // Switching sides authorizes without a password, so it must not bypass
                             // the whitelist, which can be a locked policy pushed by the server.
-                            if !self.check_id_whitelist().await {
+                            if !self.check_id_whitelist().await || !self.check_mix_bilhete().await {
                                 return false;
                             }
                             self.from_switch = true;

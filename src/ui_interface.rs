@@ -305,14 +305,12 @@ pub fn set_kb_layout_type(kb_layout_type: String) {
 
 #[inline]
 pub fn peer_has_password(id: String) -> bool {
-    !PeerConfig::load(&id).password.is_empty()
+    !crate::senhas::ler(&id).password.is_empty()
 }
 
 #[inline]
 pub fn forget_password(id: String) {
-    let mut c = PeerConfig::load(&id);
-    c.password.clear();
-    c.store(&id);
+    crate::senhas::esquecer(&id);
 }
 
 #[inline]

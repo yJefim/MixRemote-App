@@ -66,7 +66,7 @@ jobs:
     name: Servidor, Cliente e Técnico
     needs: painel
     runs-on: windows-2022
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         # A mesma versão do PowerShell que vem no Windows 10 e 11.
@@ -104,6 +104,8 @@ jobs:
       - name: Instalar o Cliente
         run: ./servidor/testar.ps1 -Etapa cliente
       - name: Conectar com o Técnico
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./servidor/testar.ps1 -Etapa tecnico
       - name: Repetir a instalação e remover o servidor
         run: ./servidor/testar.ps1 -Etapa remover

@@ -45,7 +45,7 @@ COMMIT;
 ";
 
 /// Beta 0.7.0. `codigo` só vale depois de `codigo_ativo`; `codigo_passo` é o último usado.
-/// `aparelhos`: onde a pessoa já digitou o código nos últimos 7 dias. Todos entram de novo.
+/// `aparelhos`: onde a pessoa já digitou o código no prazo. Todos entram de novo.
 const CODIGO: &str = "
 BEGIN;
 ALTER TABLE usuarios ADD COLUMN codigo TEXT;
@@ -78,6 +78,18 @@ PRAGMA user_version=4;
 COMMIT;
 ";
 
+/// Beta 0.10.0. `liberadas`: de quem é cada conexão aberta, para o histórico e para cortar na hora.
+/// O código passa a ser diário: todos confirmam de novo.
+const LIBERADAS: &str = "
+BEGIN;
+CREATE TABLE liberadas (computador TEXT NOT NULL REFERENCES computadores(id) ON DELETE CASCADE,
+  conexao INTEGER NOT NULL, usuario INTEGER NOT NULL, em INTEGER NOT NULL, PRIMARY KEY (computador, conexao)) WITHOUT ROWID;
+DELETE FROM aparelhos;
+DELETE FROM entradas;
+PRAGMA user_version=5;
+COMMIT;
+";
+
 pub fn abrir(caminho: &str) -> Result<Connection> {
     let c = Connection::open(caminho)?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
@@ -87,6 +99,7 @@ pub fn abrir(caminho: &str) -> Result<Connection> {
     if versao < 2 { c.execute_batch(CODIGO)?; }
     if versao < 3 { c.execute_batch(SERVICOS)?; }
     if versao < 4 { c.execute_batch(ASSINADO)?; }
+    if versao < 5 { c.execute_batch(LIBERADAS)?; }
     // O painel fechou no meio de um pedido: a memória dele se perdeu.
     c.execute("UPDATE acoes SET fim=inicio, resultado='Sem resposta: o painel foi reiniciado.' WHERE fim IS NULL", [])?;
     Ok(c)

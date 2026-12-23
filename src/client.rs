@@ -2846,6 +2846,8 @@ pub struct LoginConfigHandler {
     pub is_terminal_admin: bool,
     hash: Hash,
     password: Vec<u8>, // remember password for reconnect
+    /// Autorização do painel para a conexão em andamento.
+    mix_bilhete: String,
     pub remember: bool,
     login_method: login_method::LoginMethod,
     config: PeerConfig,
@@ -2970,8 +2972,18 @@ impl LoginConfigHandler {
         if !login_method.is_empty() && !self.set_login_method(login_method) {
             log::warn!("Failed to initialize login method: {}", login_method);
         }
-        let config = self.load_config();
+        let mut config = self.load_config();
         self.remember = !config.password.is_empty();
+        // MixRemote: copy and paste starts off in every session, so a password the technician copied
+        // does not reach the customer's computer. Saved, because the toggles read the file.
+        if crate::marca::VARIANTE == "tecnico"
+            && conn_type == ConnType::DEFAULT_CONN
+            && (!config.disable_clipboard.v || config.enable_file_copy_paste.v)
+        {
+            config.disable_clipboard.v = true;
+            config.enable_file_copy_paste.v = false;
+            crate::senhas::gravar(&config, &self.id);
+        }
         self.config = config;
 
         let conn_token = conn_token
@@ -3064,7 +3076,7 @@ impl LoginConfigHandler {
     /// Load [`PeerConfig`].
     pub fn load_config(&self) -> PeerConfig {
         debug_assert!(self.id.len() > 0);
-        PeerConfig::load(&self.id)
+        crate::senhas::ler(&self.id)
     }
 
     /// Save a [`PeerConfig`] into the handler.
@@ -3073,7 +3085,7 @@ impl LoginConfigHandler {
     ///
     /// * `config` - [`PeerConfig`] to save.
     pub fn save_config(&mut self, config: PeerConfig) {
-        config.store(&self.id);
+        crate::senhas::gravar(&config, &self.id);
         self.config = config;
     }
 
@@ -3344,7 +3356,7 @@ impl LoginConfigHandler {
             } else {
                 self.config.options.insert(name, "Y".to_owned());
             }
-            self.config.store(&self.id);
+            crate::senhas::gravar(&self.config, &self.id);
             return None;
         }
 
@@ -3881,6 +3893,7 @@ impl LoginConfigHandler {
             os_login,
             hwid,
             avatar,
+            mix_bilhete: self.mix_bilhete.clone(),
             ..Default::default()
         };
         if self.skips_saved_password() {
@@ -4725,6 +4738,20 @@ pub async fn handle_hash(
             misc.set_close_reason(
                 "Connection not allowed in incoming-only mode".to_owned(),
             );
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            allow_err!(peer.send(&msg).await);
+            return false;
+        }
+    }
+    // MixRemote: cada conexão precisa de uma autorização do painel, pedida agora e válida uma vez.
+    let id = interface.get_id();
+    match crate::marca::pedir_bilhete(&id).await {
+        Ok(bilhete) => lc.write().unwrap().mix_bilhete = bilhete,
+        Err(motivo) => {
+            interface.msgbox("error", "Conexão não autorizada", &motivo, "");
+            let mut misc = Misc::new();
+            misc.set_close_reason("not authorized".to_owned());
             let mut msg = Message::new();
             msg.set_misc(misc);
             allow_err!(peer.send(&msg).await);

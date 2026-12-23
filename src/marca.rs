@@ -2,11 +2,11 @@
 //! Chamado no começo de `load_custom_client`, antes de qualquer leitura de configuração.
 use base::config::keys;
 use hbb_common::{config::{
-    keys::OPTION_DIRECT_SERVER, Config, APP_NAME, BUILTIN_SETTINGS, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS, HARD_SETTINGS, OVERWRITE_SETTINGS,
+    keys::OPTION_DIRECT_SERVER, Config, APP_NAME, BUILTIN_SETTINGS, DEFAULT_DISPLAY_SETTINGS, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS, HARD_SETTINGS, OVERWRITE_SETTINGS,
 }, tokio};
 
 /// `tecnico` só inicia conexões; `cliente` só recebe.
-const VARIANTE: &str = env!("MIXREMOTE_VARIANTE", "defina MIXREMOTE_VARIANTE=tecnico ou cliente");
+pub const VARIANTE: &str = env!("MIXREMOTE_VARIANTE", "defina MIXREMOTE_VARIANTE=tecnico ou cliente");
 /// Servidor próprio. Sem ele, vale o que estiver em Configurações > Rede.
 const HBBS: Option<&str> = option_env!("MIXREMOTE_HBBS");
 const CHAVE_HBBS: Option<&str> = option_env!("MIXREMOTE_CHAVE_HBBS");
@@ -30,6 +30,16 @@ pub fn configurar() {
         // A senha basta: o aceite é dado na instalação.
         (keys::OPTION_APPROVE_MODE, "password"),
     ];
+    if cliente {
+        // Atendimento esquecido aberto: sem mouse nem teclado por uma hora, a conexão termina.
+        iniciais.push(("allow-auto-disconnect", "Y"));
+        iniciais.push(("auto-disconnect-timeout", "60"));
+    } else {
+        // Copiar e colar começa desligado; o técnico liga na barra da conexão quando precisar.
+        let mut tela = DEFAULT_DISPLAY_SETTINGS.write().unwrap();
+        tela.insert("disable_clipboard".to_owned(), "Y".to_owned());
+        tela.insert(keys::OPTION_ENABLE_FILE_COPY_PASTE.to_owned(), "N".to_owned());
+    }
     if cliente && hbbs.is_empty() {
         // Enquanto não há servidor próprio, permite conectar pelo endereço IP na mesma rede.
         iniciais.push((OPTION_DIRECT_SERVER, "Y"));
@@ -82,9 +92,76 @@ pub fn tem_servidor() -> bool {
 /// Pedido do Técnico ao painel.
 #[tokio::main(flavor = "current_thread")]
 pub async fn pedir_ao_painel(pedido: &str) -> hbb_common::ResultType<String> {
+    let pedido: serde_json::Value = serde_json::from_str(pedido)?;
+    if pedido["acao"] == "sair" {
+        crate::senhas::esquecer_todas();
+    }
+    Ok(pedir(&pedido).await?.to_string())
+}
+async fn pedir(pedido: &serde_json::Value) -> hbb_common::ResultType<serde_json::Value> {
     let base = crate::ui_interface::get_api_server();
     let chave = crate::common::get_key(false).await;
-    Ok(conversar(&format!("{base}/tec/pedido"), &chave, &serde_json::from_str(pedido)?, None).await?.to_string())
+    conversar(&format!("{base}/tec/pedido"), &chave, pedido, None).await
+}
+
+/// Autorização do painel para o técnico conectar em um computador. O erro já vem pronto para a tela.
+pub async fn pedir_bilhete(id: &str) -> Result<String, String> {
+    // Sem servidor próprio só existe a conexão pelo IP, na mesma rede, para o primeiro teste.
+    if VARIANTE != "tecnico" || !tem_servidor() {
+        return Ok(String::new());
+    }
+    let id = id.split('@').next().unwrap_or_default();
+    let pedido = serde_json::json!({ "acao": "conectar", "corpo": { "id": id }, "token": hbb_common::config::LocalConfig::get_option("mix-token") });
+    let r = match hbb_common::timeout(15_000, pedir(&pedido)).await {
+        Ok(Ok(r)) => r,
+        x => {
+            hbb_common::log::warn!("autorização: {x:?}");
+            return Err("O servidor da Mix Solução não respondeu. Confira a internet e tente de novo.".to_owned());
+        }
+    };
+    match (r["s"].as_u64(), r["v"]["bilhete"].as_str()) {
+        (Some(200), Some(b)) => Ok(b.to_owned()),
+        (Some(401), _) => Err("O seu acesso de hoje ainda não foi confirmado. Entre no MixRemote Técnico com o código do autenticador.".to_owned()),
+        _ => Err(r["v"]["erro"].as_str().unwrap_or("O servidor recusou a conexão.").to_owned()),
+    }
+}
+
+/// O Cliente com servidor só recebe conexões autorizadas pelo painel. A chave gravada na instalação mantém a
+/// exigência mesmo que alguém apague o servidor nas configurações.
+pub fn exige_bilhete() -> bool {
+    VARIANTE == "cliente" && (tem_servidor() || !chave_da_instalacao().is_empty())
+}
+/// `None`: o painel respondeu que não autorizou.
+pub async fn conferir_bilhete(bilhete: &str, conexao: i32) -> hbb_common::ResultType<Option<String>> {
+    if bilhete.is_empty() {
+        return Ok(None);
+    }
+    so_o_nosso_servidor().await?;
+    let base = crate::common::get_api_server(Config::get_option("api-server"), Config::get_option("custom-rendezvous-server"));
+    let pedido = serde_json::json!({ "acao": "autorizar", "bilhete": bilhete, "conexao": conexao });
+    let r = hbb_common::timeout(15_000, falar(&format!("{base}/api/cliente"), pedido)).await??;
+    match (r["nome"].as_str(), r["nao"].as_bool()) {
+        (Some(nome), _) => Ok(Some(nome.to_owned())),
+        (_, Some(true)) => Ok(None),
+        _ => Err(hbb_common::anyhow::anyhow!("resposta desconhecida: atualize o servidor")),
+    }
+}
+
+/// Gravada na instalação, em um lugar que só um administrador do Windows muda.
+fn chave_da_instalacao() -> String {
+    #[cfg(windows)]
+    return crate::platform::windows::get_reg("ChaveServidor").trim().to_owned();
+    #[cfg(not(windows))]
+    String::new()
+}
+/// Qualquer usuário deste computador muda o servidor nas configurações. Sem conferir com a chave da instalação, ele
+/// apontaria para um painel seu, que autorizaria conexões e mexeria em serviços com os poderes do Windows.
+async fn so_o_nosso_servidor() -> hbb_common::ResultType<()> {
+    let fixa = chave_da_instalacao();
+    if !fixa.is_empty() && fixa != crate::common::get_key(true).await.trim() {
+        return Err(hbb_common::anyhow::anyhow!("a chave do servidor não é a da instalação: instale o Cliente de novo"));
+    }
+    Ok(())
 }
 
 /// Envia um pedido cifrado e só aceita resposta de quem tem a chave privada do servidor.
@@ -106,6 +183,9 @@ async fn conversar(endereco: &str, chave: &str, conteudo: &serde_json::Value, as
 async fn falar(endereco: &str, mut conteudo: serde_json::Value) -> hbb_common::ResultType<serde_json::Value> {
     use std::sync::atomic::{AtomicI64, Ordering};
     static VEZ: AtomicI64 = AtomicI64::new(0);
+    // Um de cada vez: várias conexões chegando juntas mandariam os pedidos fora de ordem, e o painel recusaria.
+    static FILA: hbb_common::tokio::sync::Mutex<()> = hbb_common::tokio::sync::Mutex::const_new(());
+    let _vez = FILA.lock().await;
     let chave = crate::common::get_key(true).await;
     let (sk, pk) = Config::get_key_pair();
     conteudo["id"] = Config::get_id().into();
@@ -171,12 +251,7 @@ async fn atender(endereco: &str) -> hbb_common::ResultType<()> {
     use desempenho::servicos::{listar, mudar, Acao};
     use serde_json::json;
     use std::time::{Duration, Instant};
-    // Qualquer usuário deste computador muda o servidor nas configurações. Sem conferir com a chave gravada na
-    // instalação, ele apontaria para um painel seu e mexeria em serviços com os poderes do Windows.
-    let fixa = crate::platform::windows::get_reg("ChaveServidor");
-    if !fixa.is_empty() && fixa.trim() != crate::common::get_key(true).await.trim() {
-        return Err(hbb_common::anyhow::anyhow!("a chave do servidor não é a da instalação: instale o Cliente de novo"));
-    }
+    so_o_nosso_servidor().await?;
     let mut fim = Instant::now() + Duration::from_secs(60);
     while Instant::now() < fim {
         let pedido = falar(endereco, json!({ "acao": "buscar" })).await?;

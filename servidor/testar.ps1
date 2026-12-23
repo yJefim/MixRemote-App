@@ -90,7 +90,7 @@ switch ($Etapa) {
     Write-Host "::add-mask::$senhaPainel"
     $r = Painel 'criar' @{ nome = 'Administrador de teste'; usuario = 'teste'; senha = $senhaPainel }
     PrimeiroAcesso 'teste' $senhaPainel $r | Out-Null
-    # Confirma este computador por 7 dias, para as próximas etapas.
+    # Confirma este computador até a madrugada, para as próximas etapas.
     $aparelho = $sessao.Cookies.GetCookies('http://localhost:21114/adm')['mix-aparelho'].Value
     Conferir 'entrada confirmada com o código' $aparelho
     Write-Host "::add-mask::$aparelho"
@@ -179,6 +179,34 @@ switch ($Etapa) {
     Start-Sleep 15
     Foto 'arquivos'
     Conferir 'sessão de arquivos continua aberta (nenhum arquivo é copiado neste teste)' (& $arquivos)
+    FecharTecnico
+    $abertas = { @((Painel 'historico') | Where-Object { $_.computador -eq $e.id -and $_.tecnico -eq 'Lucas Teste' -and -not $_.fim }).Count }
+    Esperar 'nenhuma sessão aberta' 60 { (& $abertas) -eq 0 } | Out-Null
+    # Quem tem o ID e a senha certa, mas não passa pelo servidor: o Técnico de uma versão anterior à autorização.
+    $antes = @(Painel 'historico').Count
+    $antigo = Join-Path $env:RUNNER_TEMP 'antigo'
+    gh release download beta-0.8.0 -R $env:GITHUB_REPOSITORY -p 'MixRemoteTecnico-*.exe' -D $antigo
+    $velho = Join-Path $antigo (Split-Path $inst -Leaf)
+    Get-ChildItem $antigo -Filter *.exe | Move-Item -Destination $velho
+    Start-Process $velho -ArgumentList '--connect', $e.id, '--password', $e.senha
+    Start-Sleep 30
+    Foto 'recusado'
+    Conferir 'ID e senha certos, sem autorização, não entram' (@(Painel 'historico').Count -eq $antes)
+    FecharTecnico
+    # Dez sessões do mesmo técnico ao mesmo tempo. Só há um Cliente nesta máquina: cada endereço local conta como outro computador para o Técnico.
+    Start-Process $inst; Start-Sleep 12
+    1..10 | ForEach-Object { Start-Process $inst -ArgumentList '--connect', "$($e.id)@127.0.0.$($_):21116?key=$($e.chave)", '--password', $e.senha; Start-Sleep 4 }
+    Esperar 'dez conexões ao mesmo tempo' 120 { (& $abertas) -eq 10 } | Out-Null
+    Start-Sleep 60
+    Foto 'dez'
+    Conferir "dez conexões continuam abertas depois de um minuto ($(& $abertas))" ((& $abertas) -eq 10)
+    # Corte: tudo cai sem ninguém mexer no computador do técnico.
+    $lucas = ((Painel 'tudo').usuarios | Where-Object usuario -eq 'lucas').id
+    Painel 'usuario-cortar' @{ id = $lucas } | Out-Null
+    Esperar 'cortar o acesso derruba as dez conexões' 30 { (& $abertas) -eq 0 } | Out-Null
+    Start-Sleep 20
+    Conferir 'e nenhuma volta' ((& $abertas) -eq 0)
+    Foto 'cortado'
   }
   'remover' {
     $antes = (Get-Content "$dados\id_ed25519.pub" -Raw)

@@ -343,7 +343,7 @@ test("o código do autenticador é pedido por computador e não vale duas vezes"
   const outro = (await tecnico("entrar", eu)).j;
   assert.deepEqual(outro, { falta: "codigo" }, "outro computador precisa do código, e o segredo não volta");
   assert.equal((await tecnico("entrar", { ...eu, codigo })).s, 401, "o mesmo código não vale de novo");
-  assert.equal((await tecnico("entrar", { ...eu, aparelho: r.j.aparelho })).s, 200, "neste computador, sete dias sem código");
+  assert.equal((await tecnico("entrar", { ...eu, aparelho: r.j.aparelho })).s, 200, "neste computador, o resto do dia sem código");
   assert.equal((await tecnico("entrar", { usuario: "bia", senha: SENHA, aparelho: r.j.aparelho })).j.falta, "codigo", "o computador confirmado é de uma pessoa só");
   assert.equal((await tecnico("entrar", { ...eu, codigo: codigoDe(b.segredo, 1) })).s, 200, "aceita o relógio 30 segundos adiantado");
   assert.equal((await adm("usuario-codigo", { id })).s, 200);
@@ -435,4 +435,77 @@ test("depois do primeiro aviso assinado, o computador só fala cifrado, em ordem
   await mandar({ acao: "dados", hostname: "PC-88-C" });
   assert.deepEqual(r.x.abrir((await pedir("POST", "/api/cliente", r.x.corpo)).t).v, { vez: ultima + 1 }, "pedido gravado e repetido não vale");
   assert.equal((await dele()).nome, "PC-88-C");
+});
+
+/** MixRemote Cliente de mentira: assina, numera os pedidos e responde como o programa. */
+function computador(n) {
+  const pc = { id: String(n), uuid: Buffer.from(String(n)).toString("base64") }, meu = nacl.sign.keyPair();
+  let vez = Date.now();
+  const mandar = async (v) => { const x = fechar(publica, { ...pc, vez: ++vez, ...v }, meu), r = await pedir("POST", "/api/cliente", x.corpo); return r.s === 200 ? x.abrir(r.t).v : r.s; };
+  return { ...pc, mandar, abrir: (bilhete, conexao) => mandar({ acao: "autorizar", bilhete, conexao }) };
+}
+
+test("cada conexão precisa de um bilhete do painel, que vale uma vez e para um computador", async () => {
+  await adm("empresa", { nome: "Loja B1" }); await adm("empresa", { nome: "Loja B2" });
+  const b1 = "Loja B1", b2 = "Loja B2";
+  const t = (await adm("tudo")).j, emp = (n) => t.empresas.find((e) => e.nome === n).id;
+  await adm("perfil", { nome: "Só B1", conectar: true, empresas: [emp(b1)] }); await adm("perfil", { nome: "Vê B1", conectar: false, empresas: [emp(b1)] });
+  await adm("usuario", { nome: "Gabi", usuario: "gabi", senha: SENHA, perfil: await perfil("Só B1") });
+  await adm("usuario", { nome: "Hugo", usuario: "hugo", senha: SENHA, perfil: await perfil("Vê B1") });
+  const gabi = (await entrarTec({ usuario: "gabi", senha: SENHA })).j.token, hugo = (await entrarTec({ usuario: "hugo", senha: SENHA })).j.token;
+  const a = computador(450000001), b = computador(450000002), novo = computador(450000003);
+  for (const x of [a, b, novo]) await x.mandar({ acao: "dados", hostname: `PC-${x.id}` });
+  const pedirBilhete = (token, id = a.id) => tecnico("conectar", { id }, token);
+  assert.equal((await pedirBilhete(gabi)).s, 403, "computador sem empresa ainda não recebe técnico");
+  await adm("computador", { id: a.id, empresa: emp(b1) }); await adm("computador", { id: b.id, empresa: emp(b2) });
+  assert.equal((await pedirBilhete(gabi, b.id)).s, 403, "empresa de fora do perfil");
+  assert.equal((await pedirBilhete(hugo)).s, 403, "perfil que só consulta");
+  assert.equal((await pedirBilhete("inventado")).s, 401); assert.equal((await pedirBilhete(gabi, "999999999")).s, 403);
+
+  const nao = { nao: true }, x = (await pedirBilhete(gabi)).j.bilhete;
+  assert.deepEqual(await a.abrir("", 1), nao); assert.deepEqual(await a.abrir("inventado", 1), nao);
+  assert.deepEqual(await a.abrir(x, 1), { nome: "Gabi" });
+  assert.deepEqual(await a.abrir(x, 2), nao, "o mesmo bilhete não abre outra conexão");
+  const y = (await pedirBilhete(gabi)).j.bilhete;
+  assert.deepEqual(await b.abrir(y, 1), nao, "bilhete de um computador não abre outro");
+  assert.deepEqual(await a.abrir(y, 2), nao, "e deixa de valer");
+
+  // O nome do histórico é o do cadastro, mesmo que o programa informe outro.
+  await a.mandar({ acao: "conexao", conn_id: 1, peer: ["1", "Outro Nome"], type: 0 });
+  assert.equal((await adm("tudo")).j.computadores.find((c) => c.id === a.id).tecnico, "Gabi");
+  assert.deepEqual(await a.mandar({ acao: "sinal", conns: [1] }), {}, "conexão em ordem continua");
+
+  // Cortar: derruba o que está aberto e recusa o que já estava a caminho.
+  const caminho = (await pedirBilhete(gabi)).j.bilhete, id = (await adm("tudo")).j.usuarios.find((u) => u.usuario === "gabi").id;
+  assert.equal((await adm("usuario-cortar", { id })).s, 200);
+  assert.equal((await pedirBilhete(gabi)).s, 401); assert.deepEqual(await a.abrir(caminho, 3), nao);
+  assert.deepEqual(await a.mandar({ acao: "sinal", conns: [1] }), { disconnect: [1] });
+  assert.equal((await adm("usuario-cortar", { id: (await adm("tudo")).j.eu })).s, 400, "não corta o próprio acesso");
+
+  // Perder só o perfil também derruba; apagar o técnico não passa a conexão para quem herdar o número dele.
+  await adm("usuario", { id, nome: "Gabi", usuario: "gabi", senha: "", perfil: await perfil("Só B1") });
+  const g2 = (await entrarTec({ usuario: "gabi", senha: SENHA })).j;
+  assert.equal(g2.falta, "codigo", "depois do corte, o código é pedido de novo");
+});
+
+test("um técnico abre 30 computadores ao mesmo tempo", async () => {
+  await adm("empresa", { nome: "Loja Grande" });
+  const empresa = (await adm("tudo")).j.empresas.find((e) => e.nome === "Loja Grande").id;
+  await adm("usuario", { nome: "Ivo", usuario: "ivo", senha: SENHA, perfil: await perfil("Técnico") });
+  const token = (await entrarTec({ usuario: "ivo", senha: SENHA })).j.token;
+  const pcs = Array.from({ length: 30 }, (_, i) => computador(500000000 + i));
+  for (const x of pcs) { await x.mandar({ acao: "dados", hostname: `CX-${x.id}` }); await adm("computador", { id: x.id, empresa }); }
+  const nomes = await Promise.all(pcs.map(async (x) => {
+    const r = await x.abrir((await tecnico("conectar", { id: x.id }, token)).j.bilhete, 1);
+    await x.mandar({ acao: "conexao", conn_id: 1, peer: ["1", "?"], type: 0 });
+    return r.nome;
+  }));
+  assert.deepEqual(new Set(nomes), new Set(["Ivo"]));
+  const abertos = async () => (await adm("tudo")).j.computadores.filter((c) => c.tecnico === "Ivo").length;
+  assert.equal(await abertos(), 30);
+  for (const x of pcs) assert.deepEqual(await x.mandar({ acao: "sinal", conns: [1] }), {}, "nenhuma cai");
+  assert.equal(await abertos(), 30);
+  const id = (await adm("tudo")).j.usuarios.find((u) => u.usuario === "ivo").id;
+  await adm("usuario-apagar", { id });
+  assert.deepEqual(await pcs[0].mandar({ acao: "sinal", conns: [1] }), { disconnect: [1] }, "técnico apagado sai das conexões abertas");
 });

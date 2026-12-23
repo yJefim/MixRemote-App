@@ -156,7 +156,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
       if (token != _codigo) return;
       if (e.codigo == 401) {
         await _esquecer();
-        _atualizarTela(() => _aviso = 'O seu acesso terminou. Entre de novo para ver as empresas.');
+        _atualizarTela(() => _aviso = 'Entre com o código do autenticador para começar o dia.');
       } else {
         _atualizarTela(() => _aviso = 'O painel recusou o pedido. A lista pode estar desatualizada.');
       }
@@ -200,7 +200,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
               'aparelho': bind.mainGetLocalOption(key: _aparelho),
             });
             if (v['falta'] != null) return Passo(falta: true, segredo: v['segredo'], endereco: v['endereco']);
-            // Confirma este computador por 7 dias. Fica guardado mesmo depois de sair.
+            // Confirma este computador até a madrugada. Fica guardado mesmo depois de sair.
             await bind.mainSetLocalOption(key: _aparelho, value: v['aparelho']);
             await bind.mainSetLocalOption(key: _token, value: v['token']);
             // É o nome que o cliente vê na janela de aviso.

@@ -2,6 +2,17 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.10.0 (22/12/2026, não publicada)
+
+- **Autorização por conexão:** ID e senha fixa não bastam mais. A cada conexão, o servidor confere se o técnico entrou com o código do dia, se está ativo e se o perfil dele vê aquela empresa. A autorização vale uma vez, só para aquele computador e por um minuto. O Cliente recusa o resto antes de olhar a senha.
+- **Código do autenticador todo dia:** é pedido uma vez, para começar o dia, e vale até as 4 horas da manhã seguinte. Vale para técnicos e administrador.
+- **Cortar acesso:** botão novo em Técnicos. Derruba em poucos segundos as conexões abertas daquela pessoa e recusa novas. Desativar, apagar ou trocar o perfil tem o mesmo efeito nas empresas que ela deixa de ver.
+- **Senhas lembradas:** ficam cifradas pelo Windows para o usuário do técnico e são apagadas em Sair.
+- **Copiar e colar:** começa desligado em cada conexão. O técnico liga na barra da conexão quando precisar.
+- **Conexão esquecida:** sem mouse nem teclado por uma hora, termina sozinha.
+- **Nome do técnico:** o que o cliente vê e o que fica no histórico vêm do cadastro, e não do programa.
+- **Ordem da atualização:** servidor, depois os Técnicos e por último os Clientes. O Cliente novo recusa o Técnico antigo.
+
 ## beta 0.9.0 (22/12/2026, não publicada)
 
 - **Avisos do Cliente cifrados e assinados:** nome do computador, usuário, desempenho, conexões e serviços não passam mais abertos na rede. Cada computador assina com a própria chave: outro aparelho não fala em nome dele, e um aviso gravado não vale de novo.

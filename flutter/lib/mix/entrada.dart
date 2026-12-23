@@ -1,4 +1,4 @@
-// Janela de entrada do MixRemote Técnico: usuário e senha e, a cada 7 dias, o código do autenticador.
+// Janela de entrada do MixRemote Técnico: usuário e senha e, uma vez por dia, o código do autenticador.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -100,7 +100,7 @@ class _EntradaState extends State<Entrada> {
             decoration: campo('Código de 6 números', erro: _erro),
             onSubmitted: (_) => _enviar()),
         const SizedBox(height: 8),
-        Text('Pedido de novo a cada 7 dias neste computador.', style: Mix.corpo(12, cor: Mix.suave)),
+        Text('Pedido uma vez por dia, para começar o atendimento.', style: Mix.corpo(12, cor: Mix.suave)),
       ],
       const SizedBox(height: 20),
       Botao(_espera ? 'Entrando...' : 'Entrar', aoClicar: _espera ? null : _enviar),

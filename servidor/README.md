@@ -34,7 +34,7 @@ O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a m
 ## Segurança
 
 - Senhas guardadas com Argon2id; os códigos de entrada ficam no banco só como resumo.
-- Todos digitam um código do autenticador (TOTP) no primeiro acesso e a cada 7 dias, em cada computador. O mesmo código não vale duas vezes. A hora do servidor precisa estar certa. O segredo fica no `painel.db` e não vai para as cópias diárias: depois de voltar uma cópia, todos cadastram o aplicativo de novo.
+- Todos digitam um código do autenticador (TOTP) no primeiro acesso e uma vez por dia, em cada computador. Vale até as 4 horas da manhã, no horário de Brasília. O mesmo código não vale duas vezes. A hora do servidor precisa estar certa. O segredo fica no `painel.db` e não vai para as cópias diárias: depois de voltar uma cópia, todos cadastram o aplicativo de novo.
 - Cinco erros de senha ou de código bloqueiam por 15 minutos. O painel confere no máximo duas senhas ao mesmo tempo.
 - O primeiro aviso de um computador fixa o identificador dele: outro programa não assume o lugar. Se o ID foi cadastrado à mão, vale quem avisar primeiro: confira o nome no Windows e, se for outro, remova e cadastre de novo.
 - Cada aparelho da rede mantém no máximo 64 conexões com o painel, e a que fica 60 segundos parada é fechada.

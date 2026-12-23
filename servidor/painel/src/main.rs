@@ -2,6 +2,7 @@
 //! `/api/*`  avisos que o MixRemote Cliente envia sozinho (está ligado, dados do computador, conexões);
 //! `/tec/pedido`  pedidos cifrados do MixRemote Técnico;
 //! `/adm/*`  cadastro, só pelo navegador do próprio computador do servidor.
+mod autorizacao;
 mod banco;
 mod codigo;
 mod cofre;
@@ -25,8 +26,8 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// O Cliente avisa a cada 15 segundos. Três avisos perdidos: desligado.
 const LIGADO: i64 = 50;
-/// O código do autenticador é pedido de novo depois deste prazo, em cada computador.
-const DIAS_CODIGO: i64 = 7;
+/// O código do autenticador vale até a madrugada seguinte, em cada computador: 4 horas da manhã, no horário de Brasília.
+const VIRADA: i64 = 7 * 3600;
 const HORAS_ADM: i64 = 8;
 /// Computadores que ainda não têm empresa. O limite impede que alguém na rede encha o cadastro.
 const MAX_NOVOS: i64 = 200;
@@ -37,7 +38,7 @@ const MAX_POR_DIA_SEM_EMPRESA: i64 = 50;
 /// Cada conferência de senha usa 19 MB de memória.
 const MAX_CONFERENCIAS: usize = 2;
 
-struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore, cofre: cofre::Cofre, servicos: servicos::Servicos }
+struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore, cofre: cofre::Cofre, servicos: servicos::Servicos, bilhetes: autorizacao::Bilhetes }
 type E = State<Arc<Painel>>;
 
 struct Erro(StatusCode, String);
@@ -55,6 +56,11 @@ fn erro<T>(texto: &str) -> Result<T, Erro> { Err(Erro(StatusCode::BAD_REQUEST, t
 fn ok(v: Value) -> R { Ok(axum::Json(v).into_response()) }
 
 fn agora() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
+/// Quando o código do autenticador digitado agora deixa de valer. Quem entra perto da virada fica até a do dia seguinte.
+fn fim_do_dia(t: i64) -> i64 {
+    let fim = ((t - VIRADA).div_euclid(86400) + 1) * 86400 + VIRADA;
+    if fim - t < 3 * 3600 { fim + 86400 } else { fim }
+}
 fn corpo(b: &Bytes) -> Result<Value, Erro> {
     serde_json::from_slice(b).map_err(|_| Erro(StatusCode::BAD_REQUEST, "Pedido inválido.".into()))
 }
@@ -111,11 +117,20 @@ fn sinal(p: &Painel, c: &Connection, v: &Value, de: IpAddr, assinante: Option<&s
         params![t, de.to_string(), id, desempenho(&v["desempenho"], t).map(|x| x.to_string())])?;
     let abertas: Vec<i64> = v["conns"].as_array().map(|l| l.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
     banco::conferir_conexoes(c, &id, &abertas, t)?;
+    c.execute("DELETE FROM liberadas WHERE computador=?1 AND em<?2 AND conexao NOT IN (SELECT value FROM json_each(?3))", params![id, t - 60, json!(abertas).to_string()])?;
     let encerrar: bool = c.query_row("SELECT encerrar FROM computadores WHERE id=?1", [&id], |l| l.get(0))?;
     if encerrar {
         c.execute("UPDATE computadores SET encerrar=0 WHERE id=?1", [&id])?;
         return Ok(json!({ "disconnect": abertas }));
     }
+    // Quem perdeu o acesso, ou o perfil, sai também das conexões já abertas.
+    let mut b = c.prepare_cached("SELECT conexao, usuario FROM liberadas WHERE computador=?1")?;
+    let donos: Vec<(i64, i64)> = b.query_map([&id], |l| Ok((l.get(0)?, l.get(1)?)))?.collect::<Result<_, _>>()?;
+    let mut cortar = Vec::new();
+    for (n, dono) in donos {
+        if abertas.contains(&n) && !pode_conectar(c, dono, &id)? { cortar.push(n); }
+    }
+    if !cortar.is_empty() { return Ok(json!({ "disconnect": cortar })); }
     Ok(if p.servicos.chama(&id) { json!({ "mix": true }) } else { json!({}) })
 }
 
@@ -162,6 +177,14 @@ fn cliente_acao(p: &Painel, v: &Value, assinante: Option<&str>, de: IpAddr) -> R
     let Some(id) = id else { return erro("Computador desconhecido.") };
     vencer(p, &c, t)?;
     match v["acao"].as_str() {
+        // Alguém quer entrar neste computador. Sem um bilhete daqui, o Cliente recusa antes de olhar a senha.
+        Some("autorizar") => {
+            let dono = p.bilhetes.usar(&texto(v, "bilhete", 100), &id, t);
+            let (Some(dono), Some(n)) = (dono, v["conexao"].as_i64()) else { return Ok(json!({ "nao": true })) };
+            if !pode_conectar(&c, dono, &id)? { return Ok(json!({ "nao": true })); }
+            c.execute("INSERT OR REPLACE INTO liberadas (computador, conexao, usuario, em) VALUES (?1,?2,?3,?4)", params![id, n, dono, t])?;
+            Ok(json!({ "nome": c.query_row("SELECT nome FROM usuarios WHERE id=?1", [dono], |l| l.get::<_, String>(0))? }))
+        }
         Some("buscar") => Ok(p.servicos.buscar(&id, t)),
         Some("resultado") => {
             let texto_erro = texto(v, "erro", 600);
@@ -244,16 +267,18 @@ fn conexao(c: &Connection, v: &Value, assinante: Option<&str>) -> Result<(), Err
     } else if let Some(quem) = v["peer"].as_array() {
         let campo = |i: usize| texto(&json!({ "x": quem.get(i) }), "x", 80);
         let (programa, informado) = (campo(0), campo(1));
-        // Nome de quem entrou naquele programa. Sem entrada, vale o nome que o programa informou.
-        let nome: Option<String> = c.query_row(
+        let liberado: Option<String> = c.query_row("SELECT u.nome FROM liberadas l JOIN usuarios u ON u.id=l.usuario WHERE l.computador=?1 AND l.conexao=?2",
+            params![id, n], |l| l.get(0)).optional()?;
+        // Clientes até a beta 0.8.0: o nome de quem entrou naquele programa ou, sem entrada, o que o programa informou.
+        let nome = if liberado.is_some() { liberado.clone() } else { c.query_row(
             "SELECT u.nome FROM entradas e JOIN usuarios u ON u.id=e.usuario WHERE e.programa=?1 AND e.expira>?2 ORDER BY e.expira DESC LIMIT 1",
-            params![programa, t], |l| l.get(0)).optional()?;
+            params![programa, t], |l| l.get(0)).optional()? };
         let ja = c.query_row("SELECT 1 FROM conexoes WHERE computador=?1 AND conexao=?2 AND fim IS NULL", params![id, n], |_| Ok(())).optional()?;
         let cabe: bool = c.query_row(
             "SELECT (SELECT count(*) FROM conexoes WHERE computador=?1 AND fim IS NULL) < ?2
                AND (SELECT count(*) FROM conexoes WHERE computador=?1 AND inicio>?3) < iif(empresa IS NULL, ?5, ?4)
              FROM computadores WHERE id=?1", params![id, MAX_ABERTAS, t - 86400, MAX_POR_DIA, MAX_POR_DIA_SEM_EMPRESA], |l| l.get(0))?;
-        if ja.is_none() && cabe {
+        if ja.is_none() && (cabe || liberado.is_some()) {
             c.execute("INSERT INTO conexoes (computador, conexao, tecnico, programa, tipo, inicio) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![id, n, nome.unwrap_or(informado), programa, v["type"].as_i64().unwrap_or(0), t])?;
             c.execute("DELETE FROM conexoes WHERE fim<?1", [t - 365 * 86400])?;
@@ -274,6 +299,15 @@ fn pode(c: &Connection, usuario: i64) -> Result<Pode, Erro> {
         "SELECT u.perfil, u.adm OR coalesce(p.conectar,0), u.adm OR coalesce(p.editar,0), u.adm OR coalesce(p.todas,0), u.adm OR coalesce(p.servicos,0)
          FROM usuarios u LEFT JOIN perfis p ON p.id=u.perfil WHERE u.id=?1",
         [usuario], |l| Ok(Pode { perfil: l.get(0)?, conectar: l.get(1)?, editar: l.get(2)?, todas: l.get(3)?, servicos: l.get(4)? }))?)
+}
+
+/// A pessoa pode abrir uma conexão com este computador agora? Um computador sem empresa é só do administrador.
+fn pode_conectar(c: &Connection, usuario: i64, computador: &str) -> Result<bool, Erro> {
+    Ok(c.query_row(
+        "SELECT 1 FROM usuarios u JOIN computadores c ON c.id=?2 LEFT JOIN perfis p ON p.id=u.perfil
+         WHERE u.id=?1 AND u.ativo=1 AND (u.adm=1 OR (p.conectar=1 AND c.empresa IS NOT NULL
+           AND (p.todas=1 OR c.empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=p.id))))",
+        params![usuario, computador], |_| Ok(())).optional()?.is_some())
 }
 
 fn quem(c: &Connection, token: &str, adm: bool) -> Result<Quem, Erro> {
@@ -345,7 +379,7 @@ fn entrar(p: &Painel, v: &Value, adm: bool, de: IpAddr, unico: Option<[u8; 32]>)
                 else { "Código incorreto. Se continuar, apague o MixRemote do aplicativo, volte, entre de novo e leia o novo código QR." }.into()))?;
             c.execute("UPDATE usuarios SET codigo_ativo=1, codigo_passo=?1 WHERE id=?2", params![passo, id])?;
             aparelho = seguranca::novo_token();
-            let e = t + DIAS_CODIGO * 86400;
+            let e = fim_do_dia(t);
             c.execute("INSERT INTO aparelhos (token, usuario, expira) VALUES (?1,?2,?3)", params![seguranca::resumo(&aparelho), id, e])?;
             e
         }
@@ -412,6 +446,7 @@ async fn tec(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> 
             Entrada::FaltaCodigo(v) => v,
         }),
         "lista" => tec_lista(&p, token),
+        "conectar" => tec_conectar(&p, token, corpo),
         "computador" => tec_computador(&p, token, corpo, x.unico),
         "servicos" | "servico" => tec_servicos(&p, token, corpo, (acao == "servico").then_some(x.unico)),
         "sair" => p.banco.lock().unwrap().execute("DELETE FROM entradas WHERE token=?1 AND adm=0", [seguranca::resumo(token)])
@@ -435,9 +470,20 @@ fn tec_lista(p: &Painel, token: &str) -> Result<Value, Erro> {
 /// Quem gravou o pedido na rede não consegue ler, mas poderia mandar de novo.
 /// Fica no banco, para valer também depois de reiniciar, enquanto a entrada usada no pedido puder estar aberta.
 fn uma_vez(c: &Connection, unico: [u8; 32], t: i64) -> Result<(), Erro> {
-    c.execute("DELETE FROM pedidos_feitos WHERE em<?1", [t - (DIAS_CODIGO + 1) * 86400])?;
+    c.execute("DELETE FROM pedidos_feitos WHERE em<?1", [t - 3 * 86400])?;
     if c.execute("INSERT OR IGNORE INTO pedidos_feitos (unico, em) VALUES (?1, ?2)", params![&unico[..], t])? == 0 { return erro("Pedido repetido."); }
     Ok(())
+}
+/// Bilhete para uma conexão. Um pedido repetido não serve a ninguém: a resposta só abre no programa que pediu.
+fn tec_conectar(p: &Painel, token: &str, v: &Value) -> Result<Value, Erro> {
+    let c = p.banco.lock().unwrap();
+    let (q, id, t) = (quem(&c, token, false)?, texto(v, "id", 24), agora());
+    if !pode_conectar(&c, q.id, &id)? {
+        return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite conectar neste computador, ou ele ainda não está em uma empresa. Fale com o administrador.".into()));
+    }
+    let bilhete = p.bilhetes.novo(&id, q.id, t).ok_or(Erro(StatusCode::TOO_MANY_REQUESTS, "Muitos pedidos ao mesmo tempo. Espere um minuto.".into()))?;
+    c.execute("UPDATE usuarios SET visto=?1 WHERE id=?2", params![t, q.id])?;
+    Ok(json!({ "bilhete": bilhete }))
 }
 /// `mudar`: iniciar, parar ou reiniciar um serviço. Sem ele, só mostra a lista.
 fn tec_servicos(p: &Painel, token: &str, v: &Value, mudar: Option<[u8; 32]>) -> Result<Value, Erro> {
@@ -492,7 +538,7 @@ fn com_cookies(v: Value, cookies: &[(&str, &str, i64)]) -> R {
 fn entrada_adm(e: Entrada) -> R {
     match e {
         Entrada::Dentro { token, aparelho, segundos, nome, .. } =>
-            com_cookies(json!({ "nome": nome }), &[("mix", &token, segundos), ("mix-aparelho", &aparelho, DIAS_CODIGO * 86400)]),
+            com_cookies(json!({ "nome": nome }), &[("mix", &token, segundos), ("mix-aparelho", &aparelho, 2 * 86400)]),
         Entrada::FaltaCodigo(v) => ok(v),
     }
 }
@@ -686,8 +732,16 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             c.execute("UPDATE usuarios SET codigo=NULL, codigo_ativo=0, codigo_passo=0 WHERE id=?1", [id])?;
             derrubar(&c, id, token)?;
         }
+        // Computador do técnico roubado ou invadido: sai de tudo, inclusive das conexões abertas, em poucos segundos.
+        "usuario-cortar" => {
+            let Some(id) = numero("id").filter(|id| *id != eu.id) else { return erro("Você não pode cortar o seu próprio acesso.") };
+            if c.execute("UPDATE usuarios SET ativo=0 WHERE id=?1", [id])? == 0 { return erro("Esse técnico não existe mais."); }
+            derrubar(&c, id, token)?;
+        }
         "usuario-apagar" => {
             if numero("id") == Some(eu.id) { return erro("Você não pode apagar o seu próprio usuário."); }
+            // O número pode voltar em um técnico novo: as conexões abertas deste não passam para ele.
+            c.execute("UPDATE liberadas SET usuario=0 WHERE usuario=?1", [numero("id")])?;
             c.execute("DELETE FROM usuarios WHERE id=?1", [numero("id")])?;
         }
         _ => return Err(Erro(StatusCode::NOT_FOUND, "Não existe.".into())),
@@ -770,7 +824,7 @@ async fn main() {
         }
         return;
     }
-    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS), cofre: cofre::Cofre::novo(&banco), servicos: Default::default() });
+    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS), cofre: cofre::Cofre::novo(&banco), servicos: Default::default(), bilhetes: Default::default() });
     let (copia, nome) = (p.clone(), banco.clone());
     std::thread::spawn(move || loop {
         if let Err(e) = banco::copiar(&copia.banco.lock().unwrap(), &nome) { eprintln!("cópia do cadastro: {e}"); }
@@ -786,4 +840,16 @@ async fn main() {
     }
     // `tap_io` não faz nada: é o que entrega aos pedidos o endereço de quem ligou.
     axum::serve(porta::Porta::nova(ouvir).tap_io(|_| {}), r).await.unwrap_or_else(|e| panic!("o painel parou: {e}"));
+}
+
+#[cfg(test)]
+mod testes {
+    #[test]
+    fn o_codigo_vale_ate_a_madrugada() {
+        // 22/12/2026 08:00, 23:59 e 03:00 em Brasília; a virada é às 07:00 UTC.
+        let (oito, virada) = (1797937200, 1798009200);
+        assert_eq!(super::fim_do_dia(oito), virada);
+        assert_eq!(super::fim_do_dia(oito + 16 * 3600 - 60), virada);
+        assert_eq!(super::fim_do_dia(oito + 19 * 3600), virada + 86400, "plantão perto da virada");
+    }
 }

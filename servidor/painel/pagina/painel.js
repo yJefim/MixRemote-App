@@ -86,7 +86,7 @@ function telaCodigo(v) {
         <p class="text-body-md text-on-surface-variant">${v.segredo ? "No celular, abra o Google Autenticador, ou outro parecido, toque em adicionar e leia este código." : "Abra o aplicativo autenticador no celular e digite o código do MixRemote."}</p></div>
       ${v.segredo ? `<svg viewBox="0 0 ${Number(v.lado)} ${Number(v.lado)}" role="img" aria-label="Código QR para o aplicativo autenticador" class="w-52 h-52 self-center bg-white border border-outline-variant rounded"><path d="${esc(v.qr)}" fill="#000" shape-rendering="crispEdges"/></svg>
       <p class="text-body-sm text-on-surface-variant">Sem câmera? Digite esta chave no aplicativo: <span class="font-mono text-mono-md text-on-surface break-words">${esc(v.segredo.replace(/.{4}(?=.)/g, "$& "))}</span></p>` : ""}
-      ${campo("codigo", "Código de 6 números", "", 'required inputmode="numeric" autocomplete="one-time-code" maxlength="7"', "Pedido de novo a cada 7 dias neste computador.")}
+      ${campo("codigo", "Código de 6 números", "", 'required inputmode="numeric" autocomplete="one-time-code" maxlength="7"', "Pedido uma vez por dia neste computador.")}
       <p data-erro role="alert" class="text-body-md text-error" hidden></p>
       <button class="bt-1">Entrar</button><button type="button" data-acao="voltar" class="bt-2">Voltar</button>
     </form>
@@ -337,6 +337,7 @@ function tecnicos() {
     <tr><td class="px-md py-md">${duas(esc(u.nome), esc(u.usuario))}</td><td class="px-md py-md">${u.adm ? '<span class="selo selo-az">Administrador</span>' : u.ativo ? `<span class="selo selo-ok">${esc(perfilDe(u)?.nome ?? "Sem perfil")}</span>` : '<span class="selo selo-no">Desativado</span>'}</td><td class="px-md py-md">${u.codigo ? '<span class="selo selo-ok">Ativo</span>' : '<span class="selo selo-at">Falta cadastrar</span>'}</td><td class="px-md py-md font-mono text-mono-md">${quando(u.visto)}</td>
       <td class="px-md py-md text-right whitespace-nowrap"><button type="button" id="et-${u.id}" data-acao="editar-tecnico" data-id="${u.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
       ${u.codigo ? `<button type="button" id="rc-${u.id}" data-acao="refazer-codigo" data-id="${u.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Refazer autenticador</button>` : ""}
+      ${u.id === d.eu || !u.ativo ? "" : `<button type="button" id="ct-${u.id}" data-acao="cortar-tecnico" data-id="${u.id}" class="bt-p border border-outline-variant text-error hover:bg-error-container">Cortar acesso</button>`}
       ${u.id === d.eu ? "" : `<button type="button" data-acao="apagar-tecnico" data-id="${u.id}" class="bt-p text-error hover:bg-error-container">Apagar</button>`}</td></tr>`));
 }
 const perfilDe = (u) => d.perfis.find((p) => p.id === u.perfil);
@@ -444,6 +445,7 @@ const ACOES = {
   "novo-tecnico": () => janelaTecnico(), "editar-tecnico": (id) => janelaTecnico(achar(d.usuarios, id)),
   "apagar-empresa": (id) => abrir("Apagar empresa", oculto(id) + texto(`<strong>${esc(achar(d.empresas, id).nome)}</strong> sai do menu dos técnicos. Os computadores dela não são apagados: ficam sem empresa.`), "empresa-apagar", "Apagar empresa", 1),
   "apagar-computador": (id) => abrir("Remover do painel", oculto(id) + texto(`O histórico de <strong>${esc(nomePc(achar(d.computadores, id)))}</strong> também é apagado. Se o MixRemote Cliente continuar instalado, o computador volta a aparecer sem empresa.`), "computador-apagar", "Remover", 1),
+  "cortar-tecnico": (id) => abrir("Cortar acesso", oculto(id) + texto(`Use se o computador de <strong>${esc(achar(d.usuarios, id).nome)}</strong> for roubado ou invadido. As conexões abertas caem em poucos segundos e nenhuma nova é aceita. Para devolver o acesso, troque a senha em Editar e marque "Pode entrar no MixRemote Técnico".`), "usuario-cortar", "Cortar acesso", 1),
   "apagar-tecnico": (id) => abrir("Apagar técnico", oculto(id) + texto(`<strong>${esc(achar(d.usuarios, id).nome)}</strong> perde o acesso às empresas na hora. O histórico de atendimentos continua.`), "usuario-apagar", "Apagar técnico", 1),
   encerrar: (id) => abrir("Encerrar sessão", oculto(id) + texto(`O técnico é desconectado de <strong>${esc(nomePc(achar(d.computadores, id)))}</strong> em até 5 segundos.`), "encerrar", "Encerrar sessão", 1),
 };
