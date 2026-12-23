@@ -4,7 +4,7 @@ Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
 ## beta 0.10.2 (23/12/2026, não publicada)
 
-- **ID fixo:** atualizar o Cliente não troca mais a identidade do computador. Antes, abrir o arquivo novo e instalar podia trocar a chave do serviço pela do usuário, e o servidor então dava outro ID.
+- **ID fixo:** por precaução, instalar por cima nunca substitui a identidade que o serviço já tem. No teste em Windows, atualizar e reiniciar já mantinham o ID e a chave; agora isso não depende mais da data dos arquivos.
 
 ## beta 0.10.1 (23/12/2026)
 

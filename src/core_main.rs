@@ -754,8 +754,11 @@ fn import_config(path: &str) {
     let config: Config = load_path(path.into());
     // MixRemote: a first silent install has no ID yet, but the server read from the file name
     // is already in `path2` and must still be imported below.
-    if config.is_empty() {
-        log::info!("Empty source config, skipped");
+    // When it already has an ID and a key, an update keeps them: the user's copy may hold another key,
+    // and the server would then give this computer a new ID.
+    let tem_identidade = !load_path::<Config>(Config::file()).is_empty();
+    if config.is_empty() || tem_identidade {
+        log::info!("Empty source config or existing identity, skipped");
     } else if get_modified_time(&path) > get_modified_time(&Config::file())
         && get_modified_time(&path) < get_exe_time()
     {
