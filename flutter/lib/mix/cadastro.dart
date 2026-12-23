@@ -124,36 +124,43 @@ class _EditarEmpresaState extends State<EditarEmpresa> {
     });
   }
 
+  static Widget _titulo(String t) => Padding(
+      padding: const EdgeInsets.only(bottom: 4), child: Text(t, style: Mix.corpo(12, peso: FontWeight.w500)));
+
   @override
   Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _titulo('Nome da empresa'),
         TextField(
             controller: _nome,
             autofocus: true,
             maxLength: 80,
             style: Mix.corpo(14),
-            decoration: campo('Nome da empresa'),
+            decoration: campo(''),
             onSubmitted: (_) => _salvar()),
         const SizedBox(height: 12),
+        _titulo('CNPJ (opcional)'),
         TextField(
             controller: _cnpj,
             style: Mix.corpo(14),
-            decoration: campo('CNPJ (opcional)'),
+            decoration: campo('00.000.000/0000-00'),
             onSubmitted: (_) => _salvar()),
         const SizedBox(height: 16),
+        _titulo('Servidor (opcional)'),
         TextField(
             controller: _servidor,
             maxLength: 80,
             style: Mix.corpo(14),
-            decoration: campo('Servidor: nome ou IP (opcional)'),
+            decoration: campo('Nome ou IP'),
             onSubmitted: (_) => _salvar()),
         const SizedBox(height: 12),
+        _titulo('Observação (opcional)'),
         TextField(
             controller: _observacao,
             maxLength: 400,
             minLines: 1,
             maxLines: 3,
             style: Mix.corpo(14),
-            decoration: campo('Observação (opcional)')),
+            decoration: campo('')),
         if (_erro != null) ...[const SizedBox(height: 12), Text(_erro!, style: Mix.corpo(14, cor: Mix.erro))],
         const SizedBox(height: 20),
         Botao(_espera ? 'Salvando...' : 'Salvar', aoClicar: _espera ? null : _salvar),
