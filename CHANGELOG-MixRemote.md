@@ -2,8 +2,11 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
-## beta 0.10.2 (23/12/2026, não publicada)
+## beta 0.11.0 (23/12/2026)
 
+- **Cadastro pelo técnico:** botões **Nova empresa**, **Editar empresa** e **Novo computador** no MixRemote Técnico. O que ele grava aparece no painel e para os outros técnicos em até 10 segundos. Excluir empresa ou computador continua só no painel.
+- **Perfis:** a permissão se chama "Cadastrar e editar empresas e computadores". O perfil Técnico passa a ter essa permissão ao atualizar; o administrador pode desligar.
+- Atualize o servidor primeiro e depois os Técnicos. Os Clientes podem esperar.
 - **ID fixo:** por precaução, instalar por cima nunca substitui a identidade que o serviço já tem. No teste em Windows, atualizar e reiniciar já mantinham o ID e a chave; agora isso não depende mais da data dos arquivos.
 
 ## beta 0.10.1 (23/12/2026)

@@ -15,6 +15,7 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'cadastro.dart';
 import 'estilo.dart';
 import 'entrada.dart';
 import 'janela.dart';
@@ -35,7 +36,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
   int? _latencia;
   Set<String> _favoritos = {};
   String _versao = '';
-  bool _minimizada = false, _buscando = false;
+  bool _minimizada = false, _buscando = false, _deNovo = false;
   final List<Timer> _relogios = [];
 
   @override
@@ -139,8 +140,11 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
 
   Future<void> _buscar() async {
     final token = _codigo;
-    if (token.isEmpty || _buscando || _minimizada) return;
+    if (token.isEmpty || _minimizada) return;
+    // A resposta a caminho pode ser de antes do que o técnico acabou de gravar.
+    if (_buscando) return void (_deNovo = true);
     _buscando = true;
+    _deNovo = false;
     try {
       final v = await _pedir('lista', token: token);
       if (token != _codigo) return;
@@ -166,7 +170,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
     } finally {
       _buscando = false;
       // Quem entrou durante o pedido não espera a próxima volta do relógio.
-      if (token != _codigo) unawaited(_buscar());
+      if (token != _codigo || _deNovo) unawaited(_buscar());
     }
   }
 
@@ -298,20 +302,49 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
         versao: _versao);
   }
 
-  void _editar(Pc pc) {
-    final empresas = _dados().empresas;
-    abrirJanela<void>(context, 'Nome e empresa', (c) => _Editar(pc, empresas, aoSalvar: (nome, empresa) async {
-          try {
-            await _pedir('computador', corpo: {'id': pc.id, 'apelido': nome, 'empresa': empresa}, token: _codigo);
-            await _buscar();
-            return null;
-          } on _Recusado catch (e) {
-            return e.texto.isEmpty ? 'O painel recusou o pedido.' : e.texto;
-          } catch (_) {
-            return 'O painel não respondeu. Tente de novo.';
-          }
-        }));
+  /// Grava no painel e busca a lista de novo. Os outros técnicos e o painel recebem em poucos segundos.
+  Future<String?> _salvar(String acao, Map<String, dynamic> corpo) async {
+    try {
+      await _pedir(acao, corpo: corpo, token: _codigo);
+      await _buscar();
+      return null;
+    } on _Recusado catch (e) {
+      return e.texto.isEmpty ? 'O painel recusou o pedido.' : e.texto;
+    } catch (_) {
+      return 'O painel não respondeu. Tente de novo.';
+    }
   }
+
+  void _editar(Pc pc) {
+    if (pc.empresa == null) return _cadastrar(id: pc.id, nome: pc.nome);
+    abrirJanela<void>(
+        context,
+        'Nome e empresa',
+        (c) => EditarComputador(
+            nome: pc.nome,
+            empresa: pc.empresa,
+            empresas: _dados().empresas,
+            aoSalvar: (_, nome, empresa) => _salvar('computador', {'id': pc.id, 'apelido': nome, 'empresa': empresa})));
+  }
+
+  void _cadastrar({String id = '', String nome = '', int? empresa}) => abrirJanela<void>(
+      context,
+      'Novo computador',
+      (c) => EditarComputador(
+          id: id,
+          nome: nome,
+          empresa: empresa,
+          empresas: _dados().empresas,
+          aoSalvar: (id, nome, empresa) =>
+              _salvar('computador', {'novo': true, 'id': id, 'apelido': nome, 'empresa': empresa})));
+
+  void _empresa(Empresa? e) => abrirJanela<void>(
+      context,
+      e == null ? 'Nova empresa' : 'Editar empresa',
+      (c) => EditarEmpresa(
+          empresa: e,
+          aoSalvar: (nome, observacao) =>
+              _salvar('empresa', {if (e != null) 'id': e.id, 'nome': nome, 'observacao': observacao})));
 
   /// Cada técnico tem as suas abas, mesmo no mesmo computador.
   String get _abas => 'mix-abas-${_painel?['usuario'] ?? ''}';
@@ -328,6 +361,8 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
           conectar: _conectar,
           favoritar: _favoritar,
           editar: _editar,
+          novoComputador: (empresa) => _cadastrar(empresa: empresa),
+          empresa: _empresa,
           verServicos: (id) async {
             try {
               return await _pedir('servicos', corpo: {'id': id}, token: _codigo);
@@ -361,66 +396,6 @@ class _Recusado implements Exception {
   final int codigo;
   final String texto;
   _Recusado(this.codigo, this.texto);
-}
-
-class _Editar extends StatefulWidget {
-  final Pc pc;
-  final List<Empresa> empresas;
-
-  /// Devolve o aviso de erro, ou vazio quando salvou.
-  final Future<String?> Function(String nome, int? empresa) aoSalvar;
-  const _Editar(this.pc, this.empresas, {required this.aoSalvar});
-  @override
-  State<_Editar> createState() => _EditarState();
-}
-
-class _EditarState extends State<_Editar> {
-  late final _nome = TextEditingController(text: widget.pc.nome);
-  late int? _empresa = widget.pc.empresa;
-  String? _erro;
-  bool _espera = false;
-
-  @override
-  void dispose() {
-    _nome.dispose();
-    super.dispose();
-  }
-
-  Future<void> _salvar() async {
-    if (_espera) return;
-    setState(() => _espera = true);
-    final erro = await widget.aoSalvar(_nome.text.trim(), _empresa);
-    if (!mounted) return;
-    if (erro == null) return Navigator.of(context).pop();
-    setState(() {
-      _erro = erro;
-      _espera = false;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        TextField(
-            controller: _nome,
-            autofocus: true,
-            maxLength: 80,
-            style: Mix.corpo(14),
-            decoration: campo('Nome para a equipe', erro: _erro),
-            onSubmitted: (_) => _salvar()),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<int>(
-            value: _empresa,
-            isExpanded: true,
-            style: Mix.corpo(14),
-            decoration: campo('Empresa'),
-            items: [
-              for (final e in widget.empresas)
-                DropdownMenuItem(value: e.id, child: Text(e.nome, overflow: TextOverflow.ellipsis))
-            ],
-            onChanged: (v) => _empresa = v),
-        const SizedBox(height: 20),
-        Botao(_espera ? 'Salvando...' : 'Salvar', aoClicar: _espera ? null : _salvar),
-      ]);
 }
 
 class _PorId extends StatefulWidget {

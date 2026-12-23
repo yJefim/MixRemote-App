@@ -77,7 +77,12 @@ class DadosTecnico {
 class AcoesTecnico {
   final void Function(String id, {bool arquivos}) conectar;
   final void Function(String id) favoritar;
+  /// Sem empresa, o computador ainda não está no painel: a janela serve para cadastrar.
   final void Function(Pc pc) editar;
+  final void Function(int? empresa) novoComputador;
+
+  /// Vazio: empresa nova.
+  final void Function(Empresa? empresa) empresa;
   final Future<Map<String, dynamic>?> Function(String id) verServicos;
   final Future<String?> Function(String id, String servico, String fazer) mudarServico;
 
@@ -88,6 +93,8 @@ class AcoesTecnico {
       {required this.conectar,
       required this.favoritar,
       required this.editar,
+      required this.novoComputador,
+      required this.empresa,
       required this.verServicos,
       required this.mudarServico,
       required this.guardarAbas,
@@ -498,7 +505,17 @@ class _TelaTecnicoState extends State<TelaTecnico> {
           Text(texto, maxLines: 2, overflow: TextOverflow.ellipsis, style: Mix.corpo(14, cor: Mix.suave)),
         ])),
         const SizedBox(width: 16),
-        if (d.podeConectar) Botao('Conectar pelo ID', icone: Icons.add_circle_outline, aoClicar: a.porId),
+        Flexible(
+            child: Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.end, children: [
+          if (d.podeEditar && empresa != null)
+            Botao('Editar empresa', icone: Icons.edit_outlined, tipo: TipoBotao.secundario, aoClicar: () => a.empresa(empresa)),
+          if (d.podeEditar && menu == 'todos')
+            Botao('Nova empresa', icone: Icons.domain, tipo: TipoBotao.secundario, aoClicar: () => a.empresa(null)),
+          if (d.podeEditar && d.empresas.isNotEmpty && (empresa != null || menu == 'todos'))
+            Botao('Novo computador',
+                icone: Icons.add_to_queue, tipo: TipoBotao.secundario, aoClicar: () => a.novoComputador(empresa?.id)),
+          if (d.podeConectar) Botao('Conectar pelo ID', icone: Icons.cast_connected, aoClicar: a.porId),
+        ])),
       ]),
       const SizedBox(height: 24),
       if (d.aviso != null || d.tecnico == null) ...[_faixa(), const SizedBox(height: 24)],
@@ -604,7 +621,9 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                   'favoritos' => 'Marque a estrela de um computador para ele aparecer aqui.',
                   'recentes' => 'Os computadores aparecem aqui depois do primeiro atendimento.',
                   'todos' => 'Os computadores das empresas aparecem aqui. Para atender agora, use Conectar pelo ID.',
-                  _ => 'Nenhum computador nesta empresa. Escolha a empresa de cada computador no painel administrativo.',
+                  _ => d.podeEditar
+                      ? 'Nenhum computador nesta empresa. Clique em Novo computador para cadastrar.'
+                      : 'Nenhum computador nesta empresa. Peça ao administrador para cadastrar.',
                 },
           textAlign: TextAlign.center,
           style: Mix.corpo(14, cor: Mix.suave)));
@@ -730,8 +749,10 @@ class _TelaTecnicoState extends State<TelaTecnico> {
               Text(p.sistema.isEmpty ? 'ID ${idBonito(p.id)}' : p.sistema,
                   maxLines: 2, overflow: TextOverflow.ellipsis, style: Mix.corpo(12, cor: Mix.suave)),
             ])),
-            if (d.podeEditar && p.empresa != null) ...[
-              BotaoIcone(Icons.edit_outlined, 'Mudar nome e empresa', aoClicar: () => a.editar(p)),
+            if (d.podeEditar && d.empresas.isNotEmpty) ...[
+              BotaoIcone(p.empresa == null ? Icons.add_to_queue : Icons.edit_outlined,
+                  p.empresa == null ? 'Colocar em uma empresa' : 'Mudar nome e empresa',
+                  aoClicar: () => a.editar(p)),
               const SizedBox(width: 8),
             ],
             BotaoIcone(favorito ? Icons.star : Icons.star_outline,

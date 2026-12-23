@@ -452,6 +452,7 @@ async fn tec(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> 
         "lista" => tec_lista(&p, token),
         "conectar" => tec_conectar(&p, token, corpo),
         "computador" => tec_computador(&p, token, corpo, x.unico),
+        "empresa" => tec_empresa(&p, token, corpo, x.unico),
         "servicos" | "servico" => tec_servicos(&p, token, corpo, (acao == "servico").then_some(x.unico)),
         "sair" => p.banco.lock().unwrap().execute("DELETE FROM entradas WHERE token=?1 AND adm=0", [seguranca::resumo(token)])
             .map(|_| json!({})).map_err(Erro::from),
@@ -504,11 +505,51 @@ fn tec_servicos(p: &Painel, token: &str, v: &Value, mudar: Option<[u8; 32]>) -> 
     pedir_servico(p, &c, v, &q.nome)
 }
 /// Nome e empresa do computador, por quem tem essa permissão e só dentro das empresas que vê.
+/// Cadastra ou edita uma empresa. Apagar é só do administrador, no painel.
+fn tec_empresa(p: &Painel, token: &str, v: &Value, unico: [u8; 32]) -> Result<Value, Erro> {
+    let c = p.banco.lock().unwrap();
+    let pode = pode(&c, quem(&c, token, false)?.id)?;
+    if !pode.editar { return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite mudar empresas.".into())); }
+    let (nome, obs) = (texto(v, "nome", 80), texto(v, "observacao", 400));
+    if nome.is_empty() { return erro("Escreva o nome da empresa."); }
+    uma_vez(&c, unico, agora())?;
+    let aviso = |e| repetido(e, "Já existe uma empresa com esse nome. Se ela não aparece para você, fale com o administrador.");
+    if let Some(id) = v["id"].as_i64() {
+        let n = c.execute("UPDATE empresas SET nome=?1, observacao=?2 WHERE id=?3 AND (?4 OR id IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5))",
+            params![nome, obs, id, pode.todas, pode.perfil]).map_err(aviso)?;
+        if n == 0 { return erro("Essa empresa não está mais na sua lista."); }
+        return Ok(json!({ "id": id }));
+    }
+    let x = c.unchecked_transaction()?;
+    x.execute("INSERT INTO empresas (nome, observacao) VALUES (?1, ?2)", params![nome, obs]).map_err(aviso)?;
+    let id = x.last_insert_rowid();
+    // Quem só vê algumas empresas passa a ver também a que criou, junto com os colegas do mesmo perfil.
+    if !pode.todas { x.execute("INSERT INTO perfil_empresas (perfil, empresa) VALUES (?1, ?2)", params![pode.perfil, id])?; }
+    x.commit()?;
+    Ok(json!({ "id": id }))
+}
 fn tec_computador(p: &Painel, token: &str, v: &Value, unico: [u8; 32]) -> Result<Value, Erro> {
     let c = p.banco.lock().unwrap();
     let pode = pode(&c, quem(&c, token, false)?.id)?;
     if !pode.editar { return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite mudar o computador.".into())); }
     uma_vez(&c, unico, agora())?;
+    if v["novo"] == true {
+        let id = texto(v, "id", 24).replace(' ', "");
+        if !id_valido(&id) { return erro("O ID é o número que aparece no MixRemote Cliente."); }
+        let empresa = v["empresa"].as_i64();
+        let ve = |e: i64| c.query_row("SELECT 1 FROM empresas WHERE id=?1 AND (?2 OR id IN (SELECT empresa FROM perfil_empresas WHERE perfil=?3))",
+            params![e, pode.todas, pode.perfil], |_| Ok(())).optional().map(|x| x.is_some());
+        let Some(empresa) = empresa else { return erro("Escolha a empresa do computador.") };
+        if !ve(empresa)? { return erro("Essa empresa não está mais na sua lista."); }
+        // O Cliente que apareceu sozinho ainda está sem empresa: o técnico só completa. O que já tem empresa não muda por aqui.
+        let n = c.execute("INSERT INTO computadores (id, apelido, empresa, criado) VALUES (?1,?2,?3,?4)
+            ON CONFLICT(id) DO UPDATE SET apelido=coalesce(nullif(excluded.apelido,''), apelido), empresa=excluded.empresa WHERE computadores.empresa IS NULL",
+            params![id, texto(v, "apelido", 80), empresa, agora()])?;
+        if n > 0 { return Ok(json!({})); }
+        let (dono, onde): (i64, String) = c.query_row("SELECT e.id, e.nome FROM computadores c JOIN empresas e ON e.id=c.empresa WHERE c.id=?1", [&id], |l| Ok((l.get(0)?, l.get(1)?)))?;
+        return Err(Erro(StatusCode::BAD_REQUEST, if ve(dono)? { format!("Esse computador já está cadastrado em {onde}. Edite por lá.") }
+            else { "Esse computador já está cadastrado em uma empresa que você não vê. Fale com o administrador.".into() }));
+    }
     let n = c.execute(
         "UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3 AND empresa IS NOT NULL AND EXISTS (SELECT 1 FROM empresas WHERE id=?2)
            AND (?4 OR (empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5) AND ?2 IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5)))",

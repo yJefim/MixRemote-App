@@ -509,3 +509,50 @@ test("um técnico abre 30 computadores ao mesmo tempo", async () => {
   await adm("usuario-apagar", { id });
   assert.deepEqual(await pcs[0].mandar({ acao: "sinal", conns: [1] }), { disconnect: [1] }, "técnico apagado sai das conexões abertas");
 });
+
+test("o técnico cadastra e edita, os outros recebem, e excluir é só do administrador", async () => {
+  for (const nome of ["Rede Sul", "Rede Norte"]) await adm("empresa", { nome });
+  const emp = async (n) => (await adm("tudo")).j.empresas.find((e) => e.nome === n)?.id;
+  const [sul, norte] = [await emp("Rede Sul"), await emp("Rede Norte")];
+  await adm("perfil", { nome: "Equipe Sul", conectar: true, editar: true, empresas: [sul] });
+  for (const [nome, perfilDele] of [["Jana", "Equipe Sul"], ["Kaio", "Equipe Sul"], ["Lia", "Técnico"], ["Moa", "Consulta"]])
+    await adm("usuario", { nome, usuario: nome.toLowerCase(), senha: SENHA, perfil: await perfil(perfilDele) });
+  const token = {};
+  for (const u of ["jana", "kaio", "lia", "moa"]) token[u] = (await entrarTec({ usuario: u, senha: SENHA })).j.token;
+  const faz = (u, acao, v) => tecnico(acao, v, token[u]);
+  const veEmpresa = async (u, n) => (await tec(token[u])).j.empresas.some((e) => e.nome === n);
+  const vePc = async (u, id) => (await tec(token[u])).j.computadores.find((c) => c.id === id);
+
+  // Empresa nova: aparece no painel, para quem criou, para o colega e para quem vê todas.
+  const nova = await faz("jana", "empresa", { nome: "Rede Nova", observacao: "Centro" });
+  assert.equal(nova.s, 200); assert.equal(await emp("Rede Nova"), nova.j.id);
+  for (const u of ["jana", "kaio", "lia"]) assert.ok(await veEmpresa(u, "Rede Nova"), u);
+  assert.equal((await faz("jana", "empresa", { nome: "rede norte" })).s, 400, "nome repetido, mesmo de empresa que não vê");
+  assert.equal((await faz("jana", "empresa", { nome: " " })).s, 400);
+  assert.equal((await faz("kaio", "empresa", { id: nova.j.id, nome: "Rede Nova 2" })).s, 200, "o colega edita");
+  assert.ok(await veEmpresa("jana", "Rede Nova 2"));
+  assert.equal((await faz("jana", "empresa", { id: norte, nome: "X" })).s, 400, "não mexe na empresa que não vê");
+  assert.equal((await faz("moa", "empresa", { nome: "Y" })).s, 403); assert.equal((await faz("moa", "computador", { novo: true, id: "610000001", empresa: sul })).s, 403);
+
+  // Computador novo, digitado com espaços, e o que já apareceu sozinho sem empresa.
+  assert.equal((await faz("jana", "computador", { novo: true, id: "610 000 001", apelido: "Caixa 01", empresa: sul })).s, 200);
+  for (const u of ["jana", "kaio", "lia"]) assert.equal((await vePc(u, "610000001")).apelido, "Caixa 01", u);
+  assert.equal(await vePc("moa", "999"), undefined);
+  await computador(610000002).mandar({ acao: "dados", hostname: "PDV-02" });
+  assert.equal((await faz("jana", "computador", { novo: true, id: "610000002", apelido: "", empresa: nova.j.id })).s, 200);
+  assert.equal((await vePc("kaio", "610000002")).nome, "PDV-02", "completa o cadastro sem perder os dados");
+  assert.equal((await faz("kaio", "computador", { id: "610000001", apelido: "Caixa 07", empresa: sul })).s, 200);
+  assert.equal((await vePc("jana", "610000001")).apelido, "Caixa 07");
+  assert.equal((await adm("tudo")).j.computadores.find((c) => c.id === "610000001").apelido, "Caixa 07");
+
+  // Não toma computador de outra empresa, nem tira um da lista.
+  await adm("computador", { novo: true, id: "610000003", apelido: "Norte 1", empresa: norte });
+  const r = await faz("jana", "computador", { novo: true, id: "610000003", empresa: sul });
+  assert.equal(r.s, 400); assert.doesNotMatch(r.j.erro, /Norte/, "não conta de quem é");
+  assert.match((await faz("jana", "computador", { novo: true, id: "610000001", empresa: sul })).j.erro, /Rede Sul/);
+  assert.equal((await faz("jana", "computador", { novo: true, id: "610000004", empresa: norte })).s, 400);
+  assert.equal((await faz("jana", "computador", { novo: true, id: "610000004" })).s, 400); assert.equal((await faz("jana", "computador", { novo: true, id: "1", empresa: sul })).s, 400);
+  assert.equal((await faz("jana", "computador", { id: "610000001", apelido: "x", empresa: null })).s, 400);
+  for (const acao of ["empresa-apagar", "computador-apagar"]) assert.equal((await faz("jana", acao, { id: acao === "empresa-apagar" ? sul : "610000001" })).s, 404);
+  assert.ok(await emp("Rede Sul")); assert.ok(await vePc("jana", "610000001"));
+});

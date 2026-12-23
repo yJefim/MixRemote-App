@@ -148,6 +148,10 @@ switch ($Etapa) {
     $e2 = Tecnico $e.chave @{ acao = 'entrar'; corpo = @{ usuario = 'lucas'; senha = $e.painel; codigo = (Codigo $e2.segredo) } }
     Conferir 'técnico entra com o código, em pedido cifrado' $e2.token
     Write-Host "::add-mask::$($e2.token)"
+    # O que o técnico cadastra chega ao painel. Excluir não existe para ele.
+    $nova = Tecnico $e.chave @{ acao = 'empresa'; corpo = @{ nome = 'Farmacia do Tecnico' }; token = $e2.token }
+    Conferir 'empresa cadastrada pelo técnico aparece no painel' ((Painel 'tudo').empresas | Where-Object id -eq $nova.id)
+    Conferir 'técnico não exclui empresa' ((Tecnico $e.chave @{ acao = 'empresa-apagar'; corpo = @{ id = $nova.id }; token = $e2.token }).erro -and ((Painel 'tudo').empresas | Where-Object id -eq $nova.id))
     [IO.File]::WriteAllText("$c\MixRemoteTecnico_local.toml", "[options]`nmix-token = '$($e2.token)'`nuser_info = '{`"name`":`"lucas`",`"display_name`":`"Lucas Teste`"}'`n")
     # Sem nenhuma configuração: o servidor vem do nome do arquivo.
     $inst = (Get-Item 'servidor\prontos para instalar\MixRemoteTecnico--*.exe').FullName

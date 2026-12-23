@@ -90,6 +90,14 @@ PRAGMA user_version=5;
 COMMIT;
 ";
 
+/// Beta 0.11.0. Os técnicos passam a cadastrar e editar empresas e computadores. O administrador pode desligar no perfil.
+const CADASTRO: &str = "
+BEGIN;
+UPDATE perfis SET editar=1 WHERE nome='Técnico' AND conectar=1;
+PRAGMA user_version=6;
+COMMIT;
+";
+
 pub fn abrir(caminho: &str) -> Result<Connection> {
     let c = Connection::open(caminho)?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
@@ -100,6 +108,7 @@ pub fn abrir(caminho: &str) -> Result<Connection> {
     if versao < 3 { c.execute_batch(SERVICOS)?; }
     if versao < 4 { c.execute_batch(ASSINADO)?; }
     if versao < 5 { c.execute_batch(LIBERADAS)?; }
+    if versao < 6 { c.execute_batch(CADASTRO)?; }
     // O painel fechou no meio de um pedido: a memória dele se perdeu.
     c.execute("UPDATE acoes SET fim=inicio, resultado='Sem resposta: o painel foi reiniciado.' WHERE fim IS NULL", [])?;
     Ok(c)

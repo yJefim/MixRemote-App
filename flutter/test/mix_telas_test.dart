@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/mix/cadastro.dart';
 import 'package:flutter_hbb/mix/entrada.dart';
 import 'package:flutter_hbb/mix/estilo.dart';
 import 'package:flutter_hbb/mix/servicos.dart';
@@ -41,6 +42,8 @@ final _acoesTecnico = AcoesTecnico(
     conectar: (_, {arquivos = false}) {},
     favoritar: (_) {},
     editar: (_) {},
+    novoComputador: (_) {},
+    empresa: (_) {},
     verServicos: _verServicos,
     mudarServico: (_, __, ___) async => null,
     guardarAbas: (_) {},
@@ -92,6 +95,7 @@ const _consulta = DadosTecnico(
     tecnico: 'Bia Teste', podeConectar: false, podeEditar: true, empresas: [Empresa(1, 'Clínica Modelo')], pcs: _pcs, latencia: 11);
 const _cheio = DadosTecnico(
     tecnico: 'Lucas Mendes',
+    podeEditar: true,
     empresas: [Empresa(1, 'Clínica Modelo', 'Contato: recepção'), Empresa(3, 'Mercado Teste'), Empresa(2, 'Padaria Exemplo')],
     pcs: _pcs,
     recentes: ['849210394'],
@@ -244,6 +248,47 @@ void main() {
     expect(pedidos, ['bia ', 'bia 999999', 'bia 123456']);
   });
 
+  testWidgets('o técnico cadastra um computador, e a janela mostra o que falta', (t) async {
+    t.view.physicalSize = const Size(700, 560);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final pedidos = <String>[];
+    await t.pumpWidget(MaterialApp(
+        home: Builder(
+            builder: (c) => TextButton(
+                onPressed: () => abrirJanela<void>(
+                    c,
+                    'Novo computador',
+                    (_) => EditarComputador(id: '', empresas: _cheio.empresas, aoSalvar: (id, nome, empresa) async {
+                          pedidos.add('$id|$nome|$empresa');
+                          return pedidos.length == 1 ? 'Esse computador já está cadastrado em Mercado Teste.' : null;
+                        })),
+                child: const Text('abrir')))));
+    await t.tap(find.text('abrir'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Salvar'));
+    await t.pump();
+    expect(find.text('Digite o ID do computador.'), findsOneWidget);
+    await t.enterText(find.byType(TextField).first, '610 000 001');
+    await t.enterText(find.byType(TextField).last, 'Caixa 02');
+    await t.tap(find.text('Salvar'));
+    await t.pump();
+    expect(find.text('Escolha a empresa.'), findsOneWidget);
+    expect(pedidos, isEmpty);
+    await t.tap(find.byType(DropdownButtonFormField<int>));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Padaria Exemplo').last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Salvar'));
+    await t.pumpAndSettle();
+    expect(find.text('Esse computador já está cadastrado em Mercado Teste.'), findsOneWidget);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('fotos/tecnico-cadastro.png'));
+    await t.tap(find.text('Salvar'));
+    await t.pumpAndSettle();
+    expect(find.byType(EditarComputador), findsNothing);
+    expect(pedidos, ['610000001|Caixa 02|2', '610000001|Caixa 02|2']);
+  });
+
   testWidgets('a empresa abre em uma aba só com os computadores dela, e a aba fecha', (t) async {
     t.view.physicalSize = const Size(1320, 792);
     t.view.devicePixelRatio = 1;
@@ -253,6 +298,8 @@ void main() {
         conectar: (_, {arquivos = false}) {},
         favoritar: (_) {},
         editar: (_) {},
+        novoComputador: (_) {},
+        empresa: (_) {},
         verServicos: _verServicos,
         mudarServico: (_, __, ___) async => null,
         guardarAbas: (l) => guardadas.add([...l]),
@@ -319,6 +366,8 @@ void main() {
         conectar: (_, {arquivos = false}) {},
         favoritar: (_) {},
         editar: (_) {},
+        novoComputador: (_) {},
+        empresa: (_) {},
         verServicos: _verServicos,
         mudarServico: (_, __, ___) async => null,
         guardarAbas: (l) => guardadas.add([...l]),
