@@ -230,7 +230,7 @@ function inspetor(c) {
     <div class="flex -mt-md border-b border-outline-variant">${aba("resumo", "Resumo")}${aba("desempenho", "Desempenho")}${aba("servicos", "Serviços")}</div>
     ${parte === "desempenho" ? desempenho(c) : parte === "servicos" ? telaServicos(c) : `<dl class="grid grid-cols-2 gap-md">${caixa("Endereço IP", c.ip)}${caixa("Último sinal", quando(c.visto))}${caixa("Empresa", empresaDe(c)?.nome ?? "Sem empresa", 1)}
       ${caixa("Nome no Windows", [c.nome, c.usuario].filter(Boolean).join(" · "), 1)}${caixa("Memória", c.memoria)}${caixa("Programa", c.versao)}
-      ${c.tecnico !== null ? caixa("Técnico conectado", c.tecnico || "Sem identificação", 1) : ""}</dl>`}
+      ${c.tecnico !== null ? caixa("Técnico conectado", c.tecnico || "Sem identificação", 1) : ""}</dl>${c.visto && !c.cifrado ? '<p class="text-body-sm text-warning">Este computador usa um MixRemote Cliente antigo, que envia os avisos sem cifra. Atualize-o.</p>' : ""}`}
     <footer class="flex flex-col gap-sm pt-md border-t border-outline-variant">
       <button type="button" data-acao="editar-computador" data-id="${esc(c.id)}" class="bt-1">${ic("edit")}Nome e empresa</button>
       ${c.tecnico !== null ? `<button type="button" data-acao="encerrar" data-id="${esc(c.id)}" class="bt-x">Encerrar sessão ativa</button>` : ""}

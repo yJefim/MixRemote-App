@@ -99,6 +99,7 @@ switch ($Etapa) {
     Conferir "Cliente não abre porta para a rede ($($portas.LocalPort -join ', '))" (-not $portas)
     $medida = Esperar 'desempenho do computador no painel' 60 { ((Painel 'tudo').computadores | Where-Object { $_.id -eq $id -and $null -ne $_.desempenho.cpu.uso }).desempenho }
     $medida | ConvertTo-Json -Depth 6
+    Conferir 'avisos do Cliente chegam cifrados e assinados' ((Painel 'tudo').computadores | Where-Object id -eq $id).cifrado
     Conferir 'processador, memória e disco informados' ($medida.cpu.modelo -and $medida.memoria.total -gt 0 -and ($medida.discos.volumes | Where-Object letra -eq 'C'))
     foreach ($n in 'Padaria Exemplo', 'Clinica Modelo', 'Mercado Teste') { Painel 'empresa' @{ nome = $n } | Out-Null }
     $empresa = ((Painel 'tudo').empresas | Where-Object nome -eq 'Padaria Exemplo').id

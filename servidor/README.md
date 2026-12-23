@@ -26,10 +26,8 @@ O painel abre em `http://localhost:21114`, no próprio computador. O primeiro ac
 
 O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a mais é configurado.
 
-- `POST /api/heartbeat`: o Cliente avisa a cada 15 segundos que está ligado (a cada 3 durante uma conexão). Leva também o uso de processador, memória e discos; só a última medida é guardada. A resposta pode pedir para encerrar as conexões.
-- `POST /api/sysinfo`: nome do computador, usuário, Windows, memória e versão.
-- `POST /api/audit/conn`: início e fim de cada conexão. Registra, por computador, até 20 conexões abertas ao mesmo tempo e 500 por dia (50 enquanto não tiver empresa).
-- `POST /api/cliente`: o Cliente busca um pedido de serviço do Windows e devolve o resultado, cifrado dos dois lados. O aviso `mix` no heartbeat só diz que há algo a buscar.
+- `POST /api/cliente`: conversa cifrada e assinada do Cliente. `sinal` (está ligado e o desempenho; a cada 15 segundos, ou 3 durante uma conexão), `dados` (nome do computador, usuário, Windows, memória e versão), `conexao` (início e fim, até 20 abertas e 500 por dia em cada computador, ou 50 sem empresa), `buscar` e `resultado` (serviços do Windows).
+- `POST /api/heartbeat`, `/api/sysinfo` e `/api/audit/conn`: os mesmos avisos, sem cifra, dos Clientes até a beta 0.8.0.
 - `POST /tec/pedido`: pedidos do MixRemote Técnico (entrar, lista, computador, sair), cifrados dos dois lados.
 - `/adm/*`: usados pela página do painel. Respondem só a este computador.
 
@@ -46,7 +44,8 @@ O Cliente já procura um painel na porta 21114 do servidor. Nenhum endereço a m
 - Os perfis de acesso são conferidos no servidor a cada pedido. Quem souber o ID e a senha fixa ainda conecta sem o painel, porque a ligação não passa por ele.
 - Os pedidos do Técnico vão cifrados com a chave pública do servidor, que o programa já tem. Senha e lista não passam abertas na rede, e a resposta de um servidor falso é recusada. O Técnico anterior à beta 0.6.0 não entra mais.
 - Mexer em serviços exige a permissão no perfil. O Cliente só aceita iniciar, parar e reiniciar, recusa parar os essenciais (Windows, rede, proteção e ele mesmo) e só obedece a quem tem a chave privada do servidor. Pedido não buscado em 60 segundos é cancelado. Tudo fica no histórico por um ano.
-- **Limite atual:** os avisos do Cliente (nome do computador, usuário, IP, desempenho) ainda passam abertos na porta 21114. Um servidor falso só consegue encerrar uma conexão ou deixar o computador parecer desligado. Por isso o firewall só libera a porta na rede local.
+- Os avisos do Cliente vão cifrados para a chave do servidor e assinados com a chave do computador, a mesma do registro no hbbs. Depois do primeiro aviso assinado, o painel recusa os abertos, os de outra chave e os repetidos. Se um computador perder a configuração e continuar com o mesmo ID, ele aparece desligado: remova-o do painel para cadastrar de novo.
+- **Limite atual:** Clientes até a beta 0.8.0 ainda avisam sem cifra. O painel mostra quais são. A página do painel não usa HTTPS, mas só abre neste computador. O firewall continua liberando a porta 21114 só na rede local.
 - Guarde uma cópia protegida de `id_ed25519` fora deste computador. Quem tiver essa chave se passa pelo servidor; quem a perder precisa reconfigurar todos os programas.
 - O cadastro fica em `C:\ProgramData\MixRemote Servidor\painel.db`, protegido para administradores. Ele não vai para o GitHub.
 

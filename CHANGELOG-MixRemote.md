@@ -2,6 +2,13 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.9.0 (22/12/2026, não publicada)
+
+- **Avisos do Cliente cifrados e assinados:** nome do computador, usuário, desempenho, conexões e serviços não passam mais abertos na rede. Cada computador assina com a própria chave: outro aparelho não fala em nome dele, e um aviso gravado não vale de novo.
+- **Menos dados:** nomes de arquivos transferidos e alarmes do RustDesk não saem mais do computador do cliente.
+- **Painel:** avisa quando um computador ainda usa um Cliente antigo, sem cifra.
+- **Ordem da atualização:** o servidor primeiro, depois os Clientes. Um Cliente novo não funciona com o servidor antigo.
+
 ## beta 0.8.0 (22/12/2026)
 
 - **Serviços do Windows:** aba nova no detalhe do computador, no painel e no Técnico, com busca e situação de cada serviço. Quem tem a permissão no perfil inicia, para ou reinicia um deles, sempre com confirmação. O perfil Supervisor já vem com ela.

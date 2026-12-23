@@ -12,10 +12,18 @@ pub struct Pedido {
 }
 
 /// `servidor` é a chave Ed25519 do hbbs. O pedido leva a nossa chave pública, o número único e o texto cifrado.
-pub fn fechar(servidor: &[u8], conteudo: &Value) -> Option<Pedido> {
+/// `assinar`: chave privada do computador. O Cliente assina cada pedido, para outro aparelho não falar em nome dele.
+pub fn fechar(servidor: &[u8], conteudo: &Value, assinar: Option<&[u8]>) -> Option<Pedido> {
     let servidor = sign::to_curve25519_pk(&sign::PublicKey::from_slice(servidor)?).ok()?;
     let (publica, secreta) = box_::gen_keypair();
     let chave = box_::precompute(&servidor, &secreta);
+    let mut conteudo = conteudo.clone();
+    if let Some(sk) = assinar {
+        // Assina a chave deste pedido: a assinatura não serve em nenhum outro.
+        let texto = [b"MixRemote".as_slice(), &publica.0].concat();
+        let assinatura = sign::sign_detached(&texto, &sign::SecretKey::from_slice(sk)?);
+        conteudo["ass"] = crate::encode64(assinatura.to_bytes()).into();
+    }
     let numero = box_::gen_nonce();
     let mut corpo = publica.0.to_vec();
     corpo.extend(numero.0);

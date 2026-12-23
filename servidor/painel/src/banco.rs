@@ -68,6 +68,15 @@ PRAGMA user_version=3;
 COMMIT;
 ";
 
+/// Beta 0.9.0. `chave`: com ela gravada, o computador só fala cifrado e assinado. `vez`: último pedido aceito.
+const ASSINADO: &str = "
+BEGIN;
+ALTER TABLE computadores ADD COLUMN chave TEXT;
+ALTER TABLE computadores ADD COLUMN vez INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version=4;
+COMMIT;
+";
+
 pub fn abrir(caminho: &str) -> Result<Connection> {
     let c = Connection::open(caminho)?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
@@ -76,6 +85,7 @@ pub fn abrir(caminho: &str) -> Result<Connection> {
     if versao < 1 { c.execute_batch(PERFIS)?; }
     if versao < 2 { c.execute_batch(CODIGO)?; }
     if versao < 3 { c.execute_batch(SERVICOS)?; }
+    if versao < 4 { c.execute_batch(ASSINADO)?; }
     // O painel fechou no meio de um pedido: a memória dele se perdeu.
     c.execute("UPDATE acoes SET fim=inicio, resultado='Sem resposta: o painel foi reiniciado.' WHERE fim IS NULL", [])?;
     Ok(c)

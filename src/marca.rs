@@ -84,25 +84,66 @@ pub fn tem_servidor() -> bool {
 pub async fn pedir_ao_painel(pedido: &str) -> hbb_common::ResultType<String> {
     let base = crate::ui_interface::get_api_server();
     let chave = crate::common::get_key(false).await;
-    Ok(conversar(&format!("{base}/tec/pedido"), &chave, &serde_json::from_str(pedido)?).await?.to_string())
+    Ok(conversar(&format!("{base}/tec/pedido"), &chave, &serde_json::from_str(pedido)?, None).await?.to_string())
 }
 
 /// Envia um pedido cifrado e só aceita resposta de quem tem a chave privada do servidor.
 /// Sem servidor próprio configurado, nada sai daqui.
-async fn conversar(endereco: &str, chave: &str, conteudo: &serde_json::Value) -> hbb_common::ResultType<serde_json::Value> {
+async fn conversar(endereco: &str, chave: &str, conteudo: &serde_json::Value, assinar: Option<&[u8]>) -> hbb_common::ResultType<serde_json::Value> {
     use hbb_common::{anyhow::anyhow, base64::Engine as _};
     if !endereco.starts_with("http") || crate::is_public(endereco) {
         return Err(anyhow!("sem servidor configurado"));
     }
     let b64 = hbb_common::base64::engine::general_purpose::STANDARD;
     let chave = b64.decode(chave.trim())?;
-    let p = crate::cofre::fechar(&chave, conteudo).ok_or_else(|| anyhow!("chave do servidor inválida"))?;
+    let p = crate::cofre::fechar(&chave, conteudo, assinar).ok_or_else(|| anyhow!("chave do servidor inválida"))?;
     let r = crate::post_request(endereco.to_owned(), b64.encode(&p.corpo), "").await?;
     p.abrir(&b64.decode(r.trim())?).ok_or_else(|| anyhow!("a resposta não veio do nosso servidor"))
 }
 
-/// O painel avisou que há um pedido de serviço. O aviso chega sem cifra e não diz qual: o pedido é buscado em
-/// uma conversa cifrada. Um aviso falso só gera uma busca vazia.
+/// Conversa do Cliente com o painel, cifrada e assinada com a chave deste computador, a mesma do registro no hbbs.
+/// `vez` só aumenta: um pedido gravado na rede e mandado de novo é recusado.
+async fn falar(endereco: &str, mut conteudo: serde_json::Value) -> hbb_common::ResultType<serde_json::Value> {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static VEZ: AtomicI64 = AtomicI64::new(0);
+    let chave = crate::common::get_key(true).await;
+    let (sk, pk) = Config::get_key_pair();
+    conteudo["id"] = Config::get_id().into();
+    conteudo["uuid"] = crate::encode64(hbb_common::get_uuid()).into();
+    conteudo["pk"] = crate::encode64(pk).into();
+    for _ in 0..3 {
+        let agora = hbb_common::get_time();
+        let anterior = VEZ.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(agora.max(v + 1))).unwrap_or(0);
+        conteudo["vez"] = agora.max(anterior + 1).into();
+        let mut r = conversar(endereco, &chave, &conteudo, Some(&sk)).await?;
+        // O relógio daqui voltou, ou outro pedido chegou antes: o painel diz de onde continuar.
+        if let Some(v) = r["v"]["vez"].as_i64() {
+            VEZ.fetch_max(v, Ordering::SeqCst);
+            continue;
+        }
+        return Ok(r["v"].take());
+    }
+    Err(hbb_common::anyhow::anyhow!("o painel recusou a ordem dos pedidos"))
+}
+
+/// Entra no lugar do envio aberto do RustDesk (`heartbeat`, `sysinfo` e `audit`), com o mesmo formato de resposta.
+/// Sem volta para o envio sem cifra: o servidor precisa ser atualizado antes dos Clientes.
+pub async fn avisar(url: &str, corpo: &str) -> hbb_common::ResultType<String> {
+    let Some((base, rota)) = url.split_once("/api/") else { return Ok(String::new()) };
+    let acao = match rota {
+        "heartbeat" => "sinal",
+        "sysinfo" => "dados",
+        "audit/conn" => "conexao",
+        // Nomes de arquivos e alarmes: o nosso painel não usa, então não saem do computador.
+        _ => return Ok(String::new()),
+    };
+    let mut conteudo: serde_json::Value = serde_json::from_str(corpo)?;
+    conteudo["acao"] = acao.into();
+    let r = falar(&format!("{base}/api/cliente"), conteudo).await?;
+    Ok(r.as_str().map(str::to_owned).unwrap_or_else(|| r.to_string()))
+}
+
+/// O painel avisou que há um pedido de serviço, que é buscado em outra conversa.
 pub fn atender_painel(sinal: &str) {
     #[cfg(windows)]
     if VARIANTE == "cliente" {
@@ -130,13 +171,10 @@ async fn atender(endereco: &str) -> hbb_common::ResultType<()> {
     use desempenho::servicos::{listar, mudar, Acao};
     use serde_json::json;
     use std::time::{Duration, Instant};
-    let chave = crate::common::get_key(true).await;
-    let (id, uuid) = (Config::get_id(), crate::encode64(hbb_common::get_uuid()));
     let mut fim = Instant::now() + Duration::from_secs(60);
     while Instant::now() < fim {
-        let r = conversar(endereco, &chave, &json!({ "id": id, "uuid": uuid, "acao": "buscar" })).await?;
-        let pedido = &r["v"];
-        let mut resposta = json!({ "id": id, "uuid": uuid, "acao": "resultado" });
+        let pedido = falar(endereco, json!({ "acao": "buscar" })).await?;
+        let mut resposta = json!({ "acao": "resultado" });
         if let (Some(n), Some(servico)) = (pedido["acao"].as_i64(), pedido["servico"].as_str()) {
             let acao = match pedido["fazer"].as_str() {
                 Some("iniciar") => Some(Acao::Iniciar),
@@ -159,7 +197,7 @@ async fn atender(endereco: &str) -> hbb_common::ResultType<()> {
             Err(e) if resposta["n"].is_null() => resposta["erro"] = json!(e),
             Err(_) => {}
         }
-        conversar(endereco, &chave, &resposta).await?;
+        falar(endereco, resposta).await?;
         fim = Instant::now() + Duration::from_secs(60);
     }
     Ok(())

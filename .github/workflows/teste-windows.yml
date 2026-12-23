@@ -139,6 +139,8 @@ jobs:
           EXECUCAO: ${{ github.event.workflow_run.id }}
           COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
+          # Marcada assim, a versão é gerada e testada, mas só sai com o sim do responsável.
+          if grep -m1 '^## beta ' CHANGELOG-MixRemote.md | grep -q 'não publicada'; then echo 'Versão marcada como não publicada'; exit 0; fi
           versao=$(grep -m1 -oP '(?<=^## beta )[0-9.]+' CHANGELOG-MixRemote.md)
           (cd servidor && zip -q ../MixRemote-Servidor.zip instalar.bat instalar.ps1 nova-senha.bat mixremote-painel.exe)
           if gh release download "beta-$versao" -p somas-sha256.txt 2>/dev/null; then

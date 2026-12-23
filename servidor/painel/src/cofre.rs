@@ -34,6 +34,15 @@ impl Cofre {
 }
 
 impl Aberto {
+    /// Chave pública do computador que assinou este pedido. `None`: sem assinatura ou assinatura errada.
+    pub fn assinante(&self) -> Option<String> {
+        use ed25519_dalek::{Signature, VerifyingKey};
+        let pk = self.pedido["pk"].as_str()?;
+        let chave = VerifyingKey::from_bytes(&STANDARD.decode(pk).ok()?.try_into().ok()?).ok()?;
+        let ass = Signature::from_slice(&STANDARD.decode(self.pedido["ass"].as_str()?).ok()?).ok()?;
+        chave.verify_strict(&[b"MixRemote".as_slice(), &self.unico].concat(), &ass).ok()?;
+        Some(STANDARD.encode(chave.as_bytes()))
+    }
     pub fn responder(&self, situacao: u16, v: &Value) -> Option<String> {
         let mut b = vec![0u8; 24];
         getrandom::fill(&mut b).ok()?;

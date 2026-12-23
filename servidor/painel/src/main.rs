@@ -68,19 +68,16 @@ fn id_valido(id: &str) -> bool { (6..=24).contains(&id.len()) && id.chars().all(
 // ---------------------------------------------------------------- avisos do Cliente
 
 /// Computador conhecido e com o mesmo identificador da primeira vez. Outro programa não assume o lugar dele.
-fn conhecido(c: &Connection, v: &Value) -> Result<Option<String>, Erro> {
+/// `assinante`: chave de quem assinou o pedido. Depois da primeira assinatura, só ela vale, e nada aberto é aceito.
+fn conhecido(c: &Connection, v: &Value, assinante: Option<&str>) -> Result<Option<String>, Erro> {
     let (id, uuid) = (texto(v, "id", 24), texto(v, "uuid", 200));
     if !id_valido(&id) || uuid.is_empty() { return Ok(None); }
-    let guardado: Option<String> = c.query_row("SELECT uuid FROM computadores WHERE id=?1", [&id], |l| l.get(0)).optional()?;
-    match guardado {
-        Some(g) if g == uuid => Ok(Some(id)),
-        // Cadastrado à mão no painel: o primeiro aviso completa o cadastro.
-        Some(g) if g.is_empty() => {
-            c.execute("UPDATE computadores SET uuid=?1 WHERE id=?2", params![uuid, id])?;
-            Ok(Some(id))
-        }
-        _ => Ok(None),
-    }
+    let guardado: Option<(String, Option<String>)> = c.query_row("SELECT uuid, chave FROM computadores WHERE id=?1", [&id], |l| Ok((l.get(0)?, l.get(1)?))).optional()?;
+    // Uuid vazio: cadastrado à mão no painel. O primeiro aviso completa o cadastro.
+    let Some((_, chave)) = guardado.filter(|(g, _)| *g == uuid || g.is_empty()) else { return Ok(None) };
+    if chave.is_some() && chave.as_deref() != assinante { return Ok(None); }
+    c.execute("UPDATE computadores SET uuid=?1, chave=coalesce(chave, ?2) WHERE id=?3 AND (uuid='' OR chave IS NULL)", params![uuid, assinante, id])?;
+    Ok(Some(id))
 }
 
 /// Refaz o que o Cliente informou, só com os campos conhecidos e em quantidade limitada.
@@ -102,36 +99,69 @@ fn desempenho(v: &Value, t: i64) -> Option<Value> {
     }))
 }
 
-async fn sinal(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
-    let v = corpo(&b)?;
-    let c = p.banco.lock().unwrap();
-    let Some(id) = conhecido(&c, &v)? else {
-        let existe = c.query_row("SELECT 1 FROM computadores WHERE id=?1", [texto(&v, "id", 24)], |_| Ok(())).optional()?.is_some();
+/// "Estou ligado". A resposta pode pedir os dados do computador, encerrar conexões ou avisar que há um serviço a mudar.
+fn sinal(p: &Painel, c: &Connection, v: &Value, de: IpAddr, assinante: Option<&str>) -> Result<Value, Erro> {
+    let Some(id) = conhecido(c, v, assinante)? else {
+        let existe = c.query_row("SELECT 1 FROM computadores WHERE id=?1", [texto(v, "id", 24)], |_| Ok(())).optional()?.is_some();
         // Desconhecido: pede os dados do computador para cadastrar.
-        return ok(if existe { json!({}) } else { json!({ "sysinfo": true }) });
+        return Ok(if existe { json!({}) } else { json!({ "sysinfo": true }) });
     };
     let t = agora();
     c.execute("UPDATE computadores SET visto=?1, ip=?2, desempenho=coalesce(?4, desempenho) WHERE id=?3",
-        params![t, ip(a).to_string(), id, desempenho(&v["desempenho"], t).map(|x| x.to_string())])?;
+        params![t, de.to_string(), id, desempenho(&v["desempenho"], t).map(|x| x.to_string())])?;
     let abertas: Vec<i64> = v["conns"].as_array().map(|l| l.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
-    banco::conferir_conexoes(&c, &id, &abertas, t)?;
+    banco::conferir_conexoes(c, &id, &abertas, t)?;
     let encerrar: bool = c.query_row("SELECT encerrar FROM computadores WHERE id=?1", [&id], |l| l.get(0))?;
     if encerrar {
         c.execute("UPDATE computadores SET encerrar=0 WHERE id=?1", [&id])?;
-        return ok(json!({ "disconnect": abertas }));
+        return Ok(json!({ "disconnect": abertas }));
     }
-    ok(if p.servicos.chama(&id) { json!({ "mix": true }) } else { json!({}) })
+    Ok(if p.servicos.chama(&id) { json!({ "mix": true }) } else { json!({}) })
 }
 
-/// Conversa cifrada do Cliente: busca um pedido de serviço ou entrega o resultado.
-async fn cliente(State(p): E, b: Bytes) -> R {
+// Clientes até a beta 0.8.0 avisam sem cifra. Valem só para o computador que ainda não assinou nenhum aviso.
+async fn sinal_aberto(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
+    ok(sinal(&p, &p.banco.lock().unwrap(), &corpo(&b)?, ip(a), None)?)
+}
+async fn dados_abertos(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
+    dados(&p.banco.lock().unwrap(), &corpo(&b)?, ip(a), None)?;
+    Ok("SYSINFO_UPDATED".into_response())
+}
+async fn conexao_aberta(State(p): E, Path(tipo): Path<String>, b: Bytes) -> R {
+    if tipo == "conn" { conexao(&p.banco.lock().unwrap(), &corpo(&b)?, None)?; }
+    // O Cliente repete o aviso até receber uma resposta vazia.
+    Ok("".into_response())
+}
+
+/// Conversa cifrada e assinada do Cliente: avisos, busca de um pedido de serviço e o resultado dele.
+async fn cliente(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
     let Some(x) = p.cofre.abrir(&b) else { return erro("Pedido inválido.") };
-    let (v, t) = (&x.pedido, agora());
+    let (v, assinante) = (&x.pedido, x.assinante());
+    let r = cliente_acao(&p, v, assinante.as_deref(), ip(a))?;
+    x.responder(200, &r).map(IntoResponse::into_response).ok_or(Erro(StatusCode::INTERNAL_SERVER_ERROR, "Tente de novo.".into()))
+}
+fn cliente_acao(p: &Painel, v: &Value, assinante: Option<&str>, de: IpAddr) -> Result<Value, Erro> {
+    let t = agora();
     let c = p.banco.lock().unwrap();
-    let Some(id) = conhecido(&c, v)? else { return erro("Computador desconhecido.") };
-    vencer(&p, &c, t)?;
-    let r = match v["acao"].as_str() {
-        Some("buscar") => p.servicos.buscar(&id, t),
+    // Assinatura presente e errada não vira "sem assinatura".
+    if assinante.is_none() && !v["pk"].is_null() { return erro("Assinatura inválida."); }
+    let id = conhecido(&c, v, assinante)?;
+    if let (Some(id), true) = (&id, assinante.is_some()) {
+        let ultima: i64 = c.query_row("SELECT vez FROM computadores WHERE id=?1", [id], |l| l.get(0))?;
+        let vez = v["vez"].as_i64().unwrap_or(0);
+        if vez <= ultima { return Ok(json!({ "vez": ultima })); }
+        c.execute("UPDATE computadores SET vez=?1 WHERE id=?2", params![vez, id])?;
+    }
+    match v["acao"].as_str() {
+        Some("sinal") if assinante.is_some() => return sinal(p, &c, v, de, assinante),
+        Some("dados") if assinante.is_some() => { dados(&c, v, de, assinante)?; return Ok(json!("SYSINFO_UPDATED")); }
+        Some("conexao") if assinante.is_some() => { conexao(&c, v, assinante)?; return Ok(json!("")); }
+        _ => {}
+    }
+    let Some(id) = id else { return erro("Computador desconhecido.") };
+    vencer(p, &c, t)?;
+    match v["acao"].as_str() {
+        Some("buscar") => Ok(p.servicos.buscar(&id, t)),
         Some("resultado") => {
             let texto_erro = texto(v, "erro", 300);
             let lista = v["lista"].as_array().map(|l| l.iter().take(1000).map(|s| json!({
@@ -143,11 +173,10 @@ async fn cliente(State(p): E, b: Bytes) -> R {
                 let resultado = if !texto_erro.is_empty() { texto_erro.clone() } else if outros.is_empty() { "Feito.".into() } else { format!("Feito. Também: {outros}.") };
                 c.execute("UPDATE acoes SET fim=?1, certo=?2, resultado=?3 WHERE id=?4", params![t, texto_erro.is_empty(), resultado, n])?;
             }
-            json!({})
+            Ok(json!({}))
         }
-        _ => return erro("Pedido inválido."),
-    };
-    x.responder(200, &r).map(IntoResponse::into_response).ok_or(Erro(StatusCode::INTERNAL_SERVER_ERROR, "Tente de novo.".into()))
+        _ => erro("Pedido inválido."),
+    }
 }
 fn vencer(p: &Painel, c: &Connection, t: i64) -> Result<(), Erro> {
     for (acao, motivo) in p.servicos.vencidos(t) {
@@ -188,31 +217,26 @@ fn pedir_servico(p: &Painel, c: &Connection, v: &Value, quem: &str) -> Result<Va
     Ok(json!({}))
 }
 
-async fn dados(State(p): E, ConnectInfo(a): ConnectInfo<SocketAddr>, b: Bytes) -> R {
-    let v = corpo(&b)?;
-    let c = p.banco.lock().unwrap();
-    let (id, uuid) = (texto(&v, "id", 24), texto(&v, "uuid", 200));
+fn dados(c: &Connection, v: &Value, de: IpAddr, assinante: Option<&str>) -> Result<(), Erro> {
+    let (id, uuid) = (texto(v, "id", 24), texto(v, "uuid", 200));
     if !id_valido(&id) || uuid.is_empty() { return erro("Computador inválido."); }
-    if conhecido(&c, &v)?.is_none() {
+    if conhecido(c, v, assinante)?.is_none() {
         let existe = c.query_row("SELECT 1 FROM computadores WHERE id=?1", [&id], |_| Ok(())).optional()?.is_some();
         let novos: i64 = c.query_row("SELECT count(*) FROM computadores WHERE empresa IS NULL", [], |l| l.get(0))?;
-        if existe || novos >= MAX_NOVOS { return Ok("SYSINFO_UPDATED".into_response()); }
-        c.execute("INSERT INTO computadores (id, uuid, criado) VALUES (?1, ?2, ?3)", params![id, uuid, agora()])?;
+        if existe || novos >= MAX_NOVOS { return Ok(()); }
+        c.execute("INSERT INTO computadores (id, uuid, criado, chave, vez) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, uuid, agora(), assinante, v["vez"].as_i64().unwrap_or(0)])?;
     }
     c.execute(
         "UPDATE computadores SET nome=?1, usuario=?2, sistema=?3, processador=?4, memoria=?5, versao=?6, visto=?7, ip=?8 WHERE id=?9",
-        params![texto(&v, "hostname", 80), texto(&v, "username", 80), texto(&v, "os", 120), texto(&v, "cpu", 160),
-            texto(&v, "memory", 20), texto(&v, "version", 20), agora(), ip(a).to_string(), id],
+        params![texto(v, "hostname", 80), texto(v, "username", 80), texto(v, "os", 120), texto(v, "cpu", 160),
+            texto(v, "memory", 20), texto(v, "version", 20), agora(), de.to_string(), id],
     )?;
-    Ok("SYSINFO_UPDATED".into_response())
+    Ok(())
 }
 
-/// O Cliente repete o aviso até receber uma resposta vazia.
-async fn conexao(State(p): E, Path(tipo): Path<String>, b: Bytes) -> R {
-    let v = corpo(&b)?;
-    if tipo != "conn" { return Ok("".into_response()); }
-    let c = p.banco.lock().unwrap();
-    let (Some(id), Some(n)) = (conhecido(&c, &v)?, v["conn_id"].as_i64()) else { return Ok("".into_response()) };
+/// Início ou fim de uma conexão.
+fn conexao(c: &Connection, v: &Value, assinante: Option<&str>) -> Result<(), Erro> {
+    let (Some(id), Some(n)) = (conhecido(c, v, assinante)?, v["conn_id"].as_i64()) else { return Ok(()) };
     let t = agora();
     if v["action"] == "close" {
         c.execute("UPDATE conexoes SET fim=?1 WHERE computador=?2 AND conexao=?3 AND fim IS NULL", params![t, id, n])?;
@@ -234,7 +258,7 @@ async fn conexao(State(p): E, Path(tipo): Path<String>, b: Bytes) -> R {
             c.execute("DELETE FROM conexoes WHERE fim<?1", [t - 365 * 86400])?;
         }
     }
-    Ok("".into_response())
+    Ok(())
 }
 
 // ---------------------------------------------------------------- entrada
@@ -355,7 +379,7 @@ fn empresas(c: &Connection, pode: &Pode) -> Result<Vec<Value>, Erro> {
 fn computadores(c: &Connection, pode: &Pode, tudo: bool) -> Result<Vec<Value>, Erro> {
     let mut b = c.prepare_cached(
         "SELECT c.id, c.empresa, c.apelido, c.nome, c.usuario, c.sistema, c.processador, c.memoria, c.versao, c.ip, c.visto,
-           (SELECT group_concat(DISTINCT x.tecnico) FROM conexoes x WHERE x.computador=c.id AND x.fim IS NULL), c.desempenho
+           (SELECT group_concat(DISTINCT x.tecnico) FROM conexoes x WHERE x.computador=c.id AND x.fim IS NULL), c.desempenho, c.chave IS NOT NULL
          FROM computadores c WHERE ?1 OR (c.empresa IS NOT NULL AND (?2 OR c.empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=?3))) ORDER BY coalesce(nullif(c.apelido,''), c.nome, c.id) COLLATE NOCASE")?;
     let t = agora();
     let l = b.query_map(params![tudo, pode.todas, pode.perfil], |l| {
@@ -365,7 +389,7 @@ fn computadores(c: &Connection, pode: &Pode, tudo: bool) -> Result<Vec<Value>, E
         Ok(json!({ "id": s(0)?, "empresa": l.get::<_, Option<i64>>(1)?, "apelido": s(2)?, "nome": s(3)?, "usuario": s(4)?,
             "sistema": s(5)?, "processador": s(6)?, "memoria": s(7)?, "versao": s(8)?, "ip": s(9)?, "visto": visto,
             "ligado": ligado, "tecnico": l.get::<_, Option<String>>(11)?.filter(|_| ligado),
-            "desempenho": l.get::<_, Option<String>>(12)?.and_then(|x| serde_json::from_str::<Value>(&x).ok()) }))
+            "cifrado": l.get::<_, bool>(13)?, "desempenho": l.get::<_, Option<String>>(12)?.and_then(|x| serde_json::from_str::<Value>(&x).ok()) }))
     })?;
     Ok(l.collect::<Result<_, _>>()?)
 }
@@ -713,10 +737,10 @@ fn rotas(p: Arc<Painel>) -> Router {
     Router::new()
         .route("/", get(pagina))
         .route("/arquivos/{nome}", get(arquivo))
-        .route("/api/heartbeat", post(sinal))
-        .route("/api/sysinfo", post(dados))
+        .route("/api/heartbeat", post(sinal_aberto))
+        .route("/api/sysinfo", post(dados_abertos))
         .route("/api/sysinfo_ver", post(|| async { "1" }))
-        .route("/api/audit/{tipo}", post(conexao))
+        .route("/api/audit/{tipo}", post(conexao_aberta))
         .route("/api/cliente", post(cliente).layer(DefaultBodyLimit::max(512 * 1024)))
         .route("/tec/pedido", post(tec))
         .route("/tec/{acao}", get(tec_antigo).post(tec_antigo))

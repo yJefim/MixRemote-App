@@ -1823,7 +1823,7 @@ impl Connection<'_> {
         loop {
             attempt += 1;
             let (retryable, err) =
-                match crate::post_request_with_status(url.clone(), body.clone(), "").await {
+                match crate::marca::avisar(&url, &body).await.map(|x| (200u16, x)) {
                     Ok((status, text)) => {
                         if (200..300).contains(&status) {
                             // Success is an empty body. hbbs reports handler

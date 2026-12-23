@@ -387,3 +387,30 @@ test("serviços: só quem pode, uma vez, e só o Cliente certo executa", async (
   assert.equal((await tecnico("servicos", { id: pc.id }, mexe)).s, 400, "fora da empresa ninguém vê");
   assert.equal((await adm("servico", { id: pc.id, servico: "Spooler", fazer: "parar" })).s, 200, "o administrador pode");
 });
+
+test("depois do primeiro aviso assinado, o computador só fala cifrado, em ordem e com a mesma chave", async () => {
+  const pc = { id: "300000088", uuid: "dXVpZDg4" }, meu = nacl.sign.keyPair(), outro = nacl.sign.keyPair();
+  let vez = Date.now();
+  const mandar = async (v, quem = meu) => { const x = fechar(publica, { ...pc, vez: ++vez, ...v }, quem), r = await pedir("POST", "/api/cliente", x.corpo); return { s: r.s, v: r.s === 200 ? x.abrir(r.t).v : null, x }; };
+  const dele = async () => (await adm("tudo")).j.computadores.find((c) => c.id === pc.id);
+  assert.deepEqual((await mandar({ acao: "sinal" })).v, { sysinfo: true });
+  const dados = await mandar({ acao: "dados", hostname: "PC-88" });
+  assert.equal(dados.v, "SYSINFO_UPDATED"); assert.ok(!Buffer.from(dados.x.corpo, "base64").includes("PC-88"));
+  assert.equal((await dele()).nome, "PC-88"); assert.equal((await dele()).cifrado, true);
+  assert.deepEqual((await mandar({ acao: "sinal", conns: [] })).v, {});
+  await mandar({ acao: "conexao", conn_id: 5, peer: ["1", "Alguém"], type: 0 });
+  assert.equal((await dele()).tecnico, "Alguém");
+
+  await api("sysinfo", { ...pc, hostname: "INVASOR" });
+  await api("audit/conn", { ...pc, conn_id: 5, action: "close" });
+  await mandar({ acao: "dados", hostname: "INVASOR" }, outro);
+  await mandar({ acao: "dados", hostname: "INVASOR" }, null);
+  assert.equal((await dele()).nome, "PC-88"); assert.equal((await dele()).tecnico, "Alguém", "aviso aberto ou de outra chave não vale");
+  const falsa = fechar(publica, { ...pc, vez: ++vez, acao: "dados", hostname: "INVASOR" }, { publicKey: meu.publicKey, secretKey: outro.secretKey });
+  assert.equal((await pedir("POST", "/api/cliente", falsa.corpo)).s, 400, "assinatura trocada");
+
+  const r = await mandar({ acao: "dados", hostname: "PC-88-B" }), ultima = vez;
+  await mandar({ acao: "dados", hostname: "PC-88-C" });
+  assert.deepEqual(r.x.abrir((await pedir("POST", "/api/cliente", r.x.corpo)).t).v, { vez: ultima + 1 }, "pedido gravado e repetido não vale");
+  assert.equal((await dele()).nome, "PC-88-C");
+});

@@ -14,8 +14,11 @@ function converter(ed) {
   const u = ((1n + y) * elevar((1n - y + P) % P, P - 2n)) % P;
   return new Uint8Array(Buffer.from(u.toString(16).padStart(64, "0"), "hex").reverse());
 }
-export function fechar(publica, pedido) {
-  const meu = nacl.box.keyPair(), chave = nacl.box.before(converter(Buffer.from(publica, "base64")), meu.secretKey), n = nacl.randomBytes(24);
+/** `quem`: par de chaves do computador, quando o pedido é do Cliente e vai assinado. */
+export function fechar(publica, pedido, quem) {
+  const meu = nacl.box.keyPair();
+  if (quem) pedido = { ...pedido, pk: Buffer.from(quem.publicKey).toString("base64"), ass: Buffer.from(nacl.sign.detached(Buffer.concat([Buffer.from("MixRemote"), meu.publicKey]), quem.secretKey)).toString("base64") };
+  const chave = nacl.box.before(converter(Buffer.from(publica, "base64")), meu.secretKey), n = nacl.randomBytes(24);
   const corpo = Buffer.concat([meu.publicKey, n, nacl.box.after(new TextEncoder().encode(JSON.stringify(pedido)), n, chave)]).toString("base64");
   return { corpo, abrir: (r) => { const b = new Uint8Array(Buffer.from(r, "base64")), t = nacl.box.open.after(b.slice(24), b.slice(0, 24), chave); return t && JSON.parse(new TextDecoder().decode(t)); } };
 }
