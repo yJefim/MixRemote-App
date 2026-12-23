@@ -97,6 +97,8 @@ switch ($Etapa) {
     Start-Sleep 5
     Conferir 'o arquivo aberto criou a configuração do usuário' (Test-Path "$env:APPDATA\MixRemoteCliente\config\MixRemoteCliente.toml")
     $servico = (Get-CimInstance Win32_Service -Filter "Name='MixRemoteCliente'").ProcessId
+    # A versão nova é sempre mais recente que a configuração criada pela anterior.
+    (Get-Item $inst).LastWriteTime = Get-Date
     Start-Process $inst -ArgumentList '--silent-install'
     Esperar 'instalado de novo por cima' 120 { $p = (Get-CimInstance Win32_Service -Filter "Name='MixRemoteCliente'").ProcessId; $p -and $p -ne $servico } | Out-Null
     Start-Sleep 20
