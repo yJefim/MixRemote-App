@@ -20,6 +20,13 @@ function Cliente([string[]]$argumentos) {
   if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Sem resposta: $($argumentos[0])" }
   "$(Get-Content $s -Raw)".Trim()
 }
+# Resumo da chave do computador, guardada pelo serviço. O painel e o servidor de IDs reconhecem o computador por ela.
+function Identidade {
+  $c = Get-Content "$env:windir\ServiceProfiles\LocalService\AppData\Roaming\MixRemoteCliente\config\MixRemoteCliente.toml" -Raw
+  if ($c -notmatch '(?s)key_pair\s*=\s*\[.*?\]\s*,\s*\[.*?\]') { throw 'Sem chave na configuração do serviço' }
+  $h = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($Matches[0] -replace '\s', '')))
+  [BitConverter]::ToString($h, 0, 6)
+}
 function Foto($nome) {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $t = [Windows.Forms.SystemInformation]::VirtualScreen
@@ -83,6 +90,20 @@ switch ($Etapa) {
     Conferir 'senha permanente aceita' ((Cliente '--password', $senha) -match 'Done')
     $id = Esperar 'Cliente tem ID' 40 { $i = Cliente '--get-id'; if ($i -match '^\d{6,}$') { $i } }
     Conferir 'gravação de tela desligada' ((Cliente '--option', 'enable-record-session') -eq 'N')
+    # Atualizar por cima, como na empresa: a pessoa abre o arquivo novo, que cria a configuração do usuário dela, e instala.
+    $antes = Identidade
+    Start-Process $inst; Start-Sleep 25
+    Get-Process | Where-Object { $_.ProcessName -like 'MixRemoteCliente*' -and $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+    Start-Sleep 5
+    Conferir 'o arquivo aberto criou a configuração do usuário' (Test-Path "$env:APPDATA\MixRemoteCliente\config\MixRemoteCliente.toml")
+    $servico = (Get-CimInstance Win32_Service -Filter "Name='MixRemoteCliente'").ProcessId
+    Start-Process $inst -ArgumentList '--silent-install'
+    Esperar 'instalado de novo por cima' 120 { $p = (Get-CimInstance Win32_Service -Filter "Name='MixRemoteCliente'").ProcessId; $p -and $p -ne $servico } | Out-Null
+    Start-Sleep 20
+    Conferir 'atualizar mantém o ID' ((Cliente '--get-id') -eq $id)
+    Conferir 'atualizar mantém a chave do computador' ((Identidade) -eq $antes)
+    Restart-Service MixRemoteCliente -Force; Start-Sleep 15
+    Conferir 'fechar e abrir mantém o ID e a chave' ((Cliente '--get-id') -eq $id -and (Identidade) -eq $antes)
     Start-Process $exe; Start-Sleep 12
     Foto 'cliente'
     # O Cliente se cadastra sozinho; a empresa é escolhida no painel e chega ao técnico.
