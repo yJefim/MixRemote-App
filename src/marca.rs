@@ -114,7 +114,7 @@ pub fn atender_painel(sinal: &str) {
         let endereco = sinal.replace("/api/heartbeat", "/api/cliente");
         std::thread::spawn(move || {
             if let Err(e) = atender(&endereco) {
-                hbb_common::log::warn!("serviços: {e}");
+                hbb_common::throttled_log!(crate::common::API_LOG_INTERVAL, warn, "serviços: {e}");
             }
             ATENDENDO.store(false, Ordering::SeqCst);
         });
@@ -131,12 +131,20 @@ async fn atender(endereco: &str) -> hbb_common::ResultType<()> {
     use serde_json::json;
     use std::time::{Duration, Instant};
     let chave = crate::common::get_key(true).await;
+    // Qualquer usuário deste computador muda o servidor nas configurações. Sem conferir com a chave gravada na
+    // instalação, ele apontaria para um painel seu e mexeria em serviços com os poderes do Windows.
+    let fixa = crate::platform::windows::get_reg("ChaveServidor");
+    if !fixa.is_empty() && fixa.trim() != chave.trim() {
+        return Err(hbb_common::anyhow::anyhow!("a chave do servidor não é a da instalação: instale o Cliente de novo"));
+    }
     let (id, uuid) = (Config::get_id(), crate::encode64(hbb_common::get_uuid()));
+    let mut vez = json!("");
     let mut fim = Instant::now() + Duration::from_secs(60);
     while Instant::now() < fim {
-        let r = conversar(endereco, &chave, &json!({ "id": id, "uuid": uuid, "acao": "buscar" })).await?;
+        let r = conversar(endereco, &chave, &json!({ "id": id, "uuid": uuid, "acao": "buscar", "vez": vez })).await?;
         let pedido = &r["v"];
-        let mut resposta = json!({ "id": id, "uuid": uuid, "acao": "resultado" });
+        vez = pedido["vez"].clone();
+        let mut resposta = json!({ "id": id, "uuid": uuid, "acao": "resultado", "vez": vez });
         if let (Some(n), Some(servico)) = (pedido["acao"].as_i64(), pedido["servico"].as_str()) {
             let acao = match pedido["fazer"].as_str() {
                 Some("iniciar") => Some(Acao::Iniciar),

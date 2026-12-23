@@ -1768,6 +1768,10 @@ if exist \"{tmp_path}\\{app_name} Tray.lnk\" del /f /q \"{tmp_path}\\{app_name} 
     );
     let src_exe = cur_exe.clone();
 
+    // MixRemote: só um administrador muda este valor. `marca::atender` confere antes de mexer em serviços.
+    let chave_servidor = get_license().map_or_else(|| get_reg("ChaveServidor"), |lic| lic.key);
+    validate_install_value(&chave_servidor)?;
+
     // potential bug here: if run_cmd cancelled, but config file is changed.
     if let Some(lic) = get_license() {
         Config::set_option("key".into(), lic.key);
@@ -1828,6 +1832,7 @@ reg add {subkey} /f /v VersionBuild /t REG_DWORD /d {version_build}
 reg add {subkey} /f /v UninstallString /t REG_SZ /d \"\\\"{nested_exe}\\\" --uninstall\"
 reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
 reg add {subkey} /f /v WindowsInstaller /t REG_DWORD /d 0
+reg add {subkey} /f /v ChaveServidor /t REG_SZ /d \"{chave_servidor}\"
 {mk_shortcut_commands}
 {uninstall_shortcut_commands}
 {tray_shortcuts}
