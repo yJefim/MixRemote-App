@@ -497,7 +497,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
     ]);
     // Cada aba guarda a sua rolagem.
     return ListView(key: PageStorageKey(menu), padding: const EdgeInsets.all(24), children: [
-      Row(children: [
+      LayoutBuilder(builder: (_, t) => Row(children: [
         Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(titulo, maxLines: 1, overflow: TextOverflow.ellipsis, style: Mix.titulo(24)),
@@ -505,7 +505,8 @@ class _TelaTecnicoState extends State<TelaTecnico> {
           Text(texto, maxLines: 2, overflow: TextOverflow.ellipsis, style: Mix.corpo(14, cor: Mix.suave)),
         ])),
         const SizedBox(width: 16),
-        Flexible(
+        ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: t.maxWidth >= 900 ? 560 : t.maxWidth * .55),
             child: Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.end, children: [
           if (d.podeEditar && empresa != null)
             Botao('Editar empresa', icone: Icons.edit_outlined, tipo: TipoBotao.secundario, aoClicar: () => a.empresa(empresa)),
@@ -516,7 +517,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                 icone: Icons.add_to_queue, tipo: TipoBotao.secundario, aoClicar: () => a.novoComputador(empresa?.id)),
           if (d.podeConectar) Botao('Conectar pelo ID', icone: Icons.cast_connected, aoClicar: a.porId),
         ])),
-      ]),
+      ])),
       const SizedBox(height: 24),
       if (d.aviso != null || d.tecnico == null) ...[_faixa(), const SizedBox(height: 24)],
       if (menu == 'todos') ...[
