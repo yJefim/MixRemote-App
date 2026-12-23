@@ -164,6 +164,8 @@ switch ($Etapa) {
     $e2 = Tecnico $e.chave @{ acao = 'entrar'; corpo = @{ usuario = 'lucas'; senha = $e.painel; codigo = (Codigo $e2.segredo) } }
     Conferir 'técnico entra com o código, em pedido cifrado' $e2.token
     Write-Host "::add-mask::$($e2.token)"
+    $sessao.Cookies.Add((New-Object Net.Cookie 'mix-aparelho', $e.aparelho, '/adm', 'localhost'))
+    Conferir 'computador confirmado entra sem código' ((Painel 'entrar' @{ usuario = 'teste'; senha = $e.painel }).nome)
     # O que o técnico cadastra chega ao painel. Excluir não existe para ele.
     $nova = Tecnico $e.chave @{ acao = 'empresa'; corpo = @{ nome = 'Farmacia do Tecnico' }; token = $e2.token }
     Conferir 'empresa cadastrada pelo técnico aparece no painel' ((Painel 'tudo').empresas | Where-Object id -eq $nova.id)
@@ -178,8 +180,6 @@ switch ($Etapa) {
     Start-Sleep 25
     Foto 'conectado'
     $cm = Esperar 'aviso de conexão aberto no Cliente' 30 { Get-CimInstance Win32_Process -Filter "Name='MixRemoteCliente.exe'" | Where-Object CommandLine -match '--cm' }
-    $sessao.Cookies.Add((New-Object Net.Cookie 'mix-aparelho', $e.aparelho, '/adm', 'localhost'))
-    Conferir 'computador confirmado entra sem código' ((Painel 'entrar' @{ usuario = 'teste'; senha = $e.painel }).nome)
     function Computador { (Painel 'tudo').computadores | Where-Object id -eq $e.id }
     Esperar 'painel mostra o técnico conectado' 30 { (Computador).tecnico -eq 'Lucas Teste' } | Out-Null
     # Tira o Técnico da frente e reabre a janela de aviso do Cliente, que se minimiza sozinha em 3 segundos.
