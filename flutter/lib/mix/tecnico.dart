@@ -142,7 +142,10 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
     final token = _codigo;
     if (token.isEmpty || _minimizada) return;
     // A resposta a caminho pode ser de antes do que o técnico acabou de gravar.
-    if (_buscando) return void (_deNovo = true);
+    if (_buscando) {
+      _deNovo = true;
+      return;
+    }
     _buscando = true;
     _deNovo = false;
     try {
