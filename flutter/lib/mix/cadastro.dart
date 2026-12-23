@@ -83,7 +83,7 @@ class _EditarComputadorState extends State<EditarComputador> {
 
 class EditarEmpresa extends StatefulWidget {
   final Empresa? empresa;
-  final Future<String?> Function(String nome, String observacao) aoSalvar;
+  final Future<String?> Function(Map<String, String> dados) aoSalvar;
   const EditarEmpresa({super.key, this.empresa, required this.aoSalvar});
   @override
   State<EditarEmpresa> createState() => _EditarEmpresaState();
@@ -91,6 +91,8 @@ class EditarEmpresa extends StatefulWidget {
 
 class _EditarEmpresaState extends State<EditarEmpresa> {
   late final _nome = TextEditingController(text: widget.empresa?.nome);
+  late final _cnpj = TextEditingController(text: widget.empresa?.cnpj);
+  late final _servidor = TextEditingController(text: widget.empresa?.servidor);
   late final _observacao = TextEditingController(text: widget.empresa?.observacao);
   String? _erro;
   bool _espera = false;
@@ -98,6 +100,8 @@ class _EditarEmpresaState extends State<EditarEmpresa> {
   @override
   void dispose() {
     _nome.dispose();
+    _cnpj.dispose();
+    _servidor.dispose();
     _observacao.dispose();
     super.dispose();
   }
@@ -106,7 +110,12 @@ class _EditarEmpresaState extends State<EditarEmpresa> {
     if (_espera) return;
     if (_nome.text.trim().isEmpty) return setState(() => _erro = 'Escreva o nome da empresa.');
     setState(() => _espera = true);
-    final erro = await widget.aoSalvar(_nome.text.trim(), _observacao.text.trim());
+    final erro = await widget.aoSalvar({
+      'nome': _nome.text.trim(),
+      'cnpj': _cnpj.text.trim(),
+      'servidor': _servidor.text.trim(),
+      'observacao': _observacao.text.trim(),
+    });
     if (!mounted) return;
     if (erro == null) return Navigator.of(context).pop();
     setState(() {
@@ -123,6 +132,19 @@ class _EditarEmpresaState extends State<EditarEmpresa> {
             maxLength: 80,
             style: Mix.corpo(14),
             decoration: campo('Nome da empresa'),
+            onSubmitted: (_) => _salvar()),
+        const SizedBox(height: 12),
+        TextField(
+            controller: _cnpj,
+            style: Mix.corpo(14),
+            decoration: campo('CNPJ (opcional)'),
+            onSubmitted: (_) => _salvar()),
+        const SizedBox(height: 16),
+        TextField(
+            controller: _servidor,
+            maxLength: 80,
+            style: Mix.corpo(14),
+            decoration: campo('Servidor: nome ou IP (opcional)'),
             onSubmitted: (_) => _salvar()),
         const SizedBox(height: 12),
         TextField(

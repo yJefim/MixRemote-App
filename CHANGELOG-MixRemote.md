@@ -2,6 +2,12 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
+## beta 0.13.0 (23/12/2026)
+
+- **CNPJ e servidor da empresa:** campos novos no cadastro, no painel e no Técnico. O CNPJ é conferido (aceita o formato novo, com letras) e não se repete entre empresas.
+- **Busca:** a tela Empresas acha pelo nome, CNPJ (com ou sem pontos), servidor, observação e pelos computadores da empresa. Na Visão geral e no Técnico, o CNPJ e o servidor trazem também os computadores daquela empresa.
+- Atualize o servidor primeiro e depois os Técnicos. Os Clientes da beta 0.12.0 continuam servindo.
+
 ## beta 0.12.0 (23/12/2026)
 
 - **Mudar o ID pelo painel:** botão novo no detalhe do computador. O número muda também no MixRemote Cliente, e o nome, a empresa e o histórico continuam. Um número que já é de outro computador é recusado, e o anterior fica. O computador precisa estar ligado, sem técnico conectado e com o Cliente desta versão.

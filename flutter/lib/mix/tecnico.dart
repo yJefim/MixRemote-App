@@ -250,7 +250,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
   DadosTecnico _dados() {
     final p = _painel;
     final empresas = [
-      for (final e in (p?['empresas'] as List? ?? [])) Empresa(e['id'], '${e['nome']}', '${e['observacao'] ?? ''}')
+      for (final e in (p?['empresas'] as List? ?? [])) Empresa(e['id'], '${e['nome']}', '${e['observacao'] ?? ''}', '${e['cnpj'] ?? ''}', '${e['servidor'] ?? ''}')
     ];
     final nomes = {for (final e in empresas) e.id: e.nome};
     final agora = p?['agora'] as int? ?? 0;
@@ -346,8 +346,7 @@ class _MixTecnicoState extends State<MixTecnico> with WindowListener {
       e == null ? 'Nova empresa' : 'Editar empresa',
       (c) => EditarEmpresa(
           empresa: e,
-          aoSalvar: (nome, observacao) =>
-              _salvar('empresa', {if (e != null) 'id': e.id, 'nome': nome, 'observacao': observacao})));
+          aoSalvar: (dados) => _salvar('empresa', {if (e != null) 'id': e.id, ...dados})));
 
   /// Cada técnico tem as suas abas, mesmo no mesmo computador.
   String get _abas => 'mix-abas-${_painel?['usuario'] ?? ''}';
