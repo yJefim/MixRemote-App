@@ -98,6 +98,23 @@ PRAGMA user_version=6;
 COMMIT;
 ";
 
+/// Beta 0.12.0. Computadores que o administrador excluiu e que não podem voltar sozinhos.
+const EXCLUIDOS: &str = "
+BEGIN;
+CREATE TABLE excluidos (id TEXT PRIMARY KEY, uuid TEXT NOT NULL, em INTEGER NOT NULL) WITHOUT ROWID;
+PRAGMA user_version=7;
+COMMIT;
+";
+
+/// O cadastro, o histórico e as conexões do computador passam para o ID novo.
+pub fn trocar_id(c: &Connection, de: &str, para: &str) -> Result<()> {
+    let x = c.unchecked_transaction()?;
+    x.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+    x.execute("UPDATE computadores SET id=?2 WHERE id=?1", [de, para])?;
+    for tabela in ["conexoes", "acoes", "liberadas"] { x.execute(&format!("UPDATE {tabela} SET computador=?2 WHERE computador=?1"), [de, para])?; }
+    x.commit()
+}
+
 pub fn abrir(caminho: &str) -> Result<Connection> {
     let c = Connection::open(caminho)?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;")?;
@@ -109,6 +126,7 @@ pub fn abrir(caminho: &str) -> Result<Connection> {
     if versao < 4 { c.execute_batch(ASSINADO)?; }
     if versao < 5 { c.execute_batch(LIBERADAS)?; }
     if versao < 6 { c.execute_batch(CADASTRO)?; }
+    if versao < 7 { c.execute_batch(EXCLUIDOS)?; }
     // O painel fechou no meio de um pedido: a memória dele se perdeu.
     c.execute("UPDATE acoes SET fim=inicio, resultado='Sem resposta: o painel foi reiniciado.' WHERE fim IS NULL", [])?;
     Ok(c)

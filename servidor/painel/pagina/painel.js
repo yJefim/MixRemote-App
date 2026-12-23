@@ -1,7 +1,7 @@
 // Página do painel administrativo do MixRemote.
 const $ = (s, em = document) => em.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const ic = (nome) => `<svg class="i" aria-hidden="true"><use href="/arquivos/icones.svg#${nome}"/></svg>`;
+const ic = (nome) => `<svg class="i" aria-hidden="true"><use href="/arquivos/icones.svg?v={versao}#${nome}"/></svg>`;
 const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
 const iniciais = (nome) => (nome || "?").trim().split(/\s+/).filter((_, i, l) => i === 0 || i === l.length - 1).map((p) => p[0]).join("").toUpperCase();
 const idBonito = (id) => (/^\d+$/.test(id) ? id.replace(/\B(?=(\d{3})+$)/g, " ") : id);
@@ -225,6 +225,12 @@ function cartaoPc(c) {
       <span class="text-title-sm tabular-nums whitespace-nowrap">${esc(idBonito(c.id))}</span><span class="flex items-center gap-xs text-body-sm text-on-surface-variant"><span class="w-2 h-2 rounded-full shrink-0 ${ponto}"></span>${situacao}</span></div>
       <button type="button" id="e-${id}" data-acao="editar-computador" data-id="${id}" class="bt-p ${e ? "border border-outline-variant hover:bg-surface-container-low" : "bg-primary text-on-primary hover:bg-primary-container"}">${e ? "Editar" : "Organizar"}</button></div></li>`;
 }
+/** Como está a troca de ID pedida para este computador. */
+function avisoTroca(c) {
+  if (!c.troca) return "";
+  return c.troca.erro ? `<p role="alert" class="text-body-sm text-error">O ID não mudou. ${esc(c.troca.erro)}</p>`
+    : `<p role="status" class="text-body-sm text-on-surface-variant">Mudando o ID para <strong>${esc(idBonito(c.troca.novo))}</strong>. Pode levar até um minuto.</p>`;
+}
 function inspetor(c) {
   if (!c) return "";
   const caixa = (nome, valor, larga) => `<div class="${larga ? "col-span-2" : ""} bg-surface-container-low rounded p-md flex flex-col gap-xs min-w-0"><dt class="rotulo">${nome}</dt><dd class="${larga ? "text-body-md" : "font-mono text-mono-md"} break-words">${esc(valor || "—")}</dd></div>`;
@@ -239,7 +245,9 @@ function inspetor(c) {
     <footer class="flex flex-col gap-sm pt-md border-t border-outline-variant">
       <button type="button" data-acao="editar-computador" data-id="${esc(c.id)}" class="bt-1">${ic("edit")}Nome e empresa</button>
       ${c.tecnico !== null ? `<button type="button" data-acao="encerrar" data-id="${esc(c.id)}" class="bt-x">Encerrar sessão ativa</button>` : ""}
-      <button type="button" data-acao="apagar-computador" data-id="${esc(c.id)}" class="bt-2">Remover do painel</button>
+      ${avisoTroca(c)}
+      <div class="grid grid-cols-2 gap-sm"><button type="button" data-acao="mudar-id" data-id="${esc(c.id)}" ${c.troca && !c.troca.erro ? "disabled" : ""} class="bt-2">Mudar o ID</button>
+      <button type="button" data-acao="apagar-computador" data-id="${esc(c.id)}" class="bt-2 !text-error">Excluir</button></div>
     </footer></aside>`;
 }
 
@@ -449,7 +457,14 @@ const ACOES = {
   "novo-computador": () => janelaComputador(), "editar-computador": (id) => janelaComputador(achar(d.computadores, id)),
   "novo-tecnico": () => janelaTecnico(), "editar-tecnico": (id) => janelaTecnico(achar(d.usuarios, id)),
   "apagar-empresa": (id) => abrir("Apagar empresa", oculto(id) + texto(`<strong>${esc(achar(d.empresas, id).nome)}</strong> sai do menu dos técnicos. Os computadores dela não são apagados: ficam sem empresa.`), "empresa-apagar", "Apagar empresa", 1),
-  "apagar-computador": (id) => abrir("Remover do painel", oculto(id) + texto(`O histórico de <strong>${esc(nomePc(achar(d.computadores, id)))}</strong> também é apagado. Se o MixRemote Cliente continuar instalado, o computador volta a aparecer sem empresa.`), "computador-apagar", "Remover", 1),
+  "mudar-id": (id) => {
+    const c = achar(d.computadores, id);
+    abrir("Mudar o ID", oculto(id) + texto(`O ID atual de <strong>${esc(nomePc(c))}</strong> é <strong>${esc(idBonito(id))}</strong>. ${c.visto ? "O número muda também na tela do MixRemote Cliente. O nome, a empresa e o histórico continuam." : "Este computador ainda não apareceu: só o cadastro muda."}`)
+      + campo("novo", "ID novo", "", 'required inputmode="numeric" autocomplete="off" maxlength="14"', "De 6 a 10 números, sem começar com zero.")
+      + (c.visto ? texto("O computador precisa estar ligado e sem técnico conectado. Os técnicos digitam a senha de novo na próxima conexão.") : ""), "computador-id", "Mudar o ID");
+  },
+  "apagar-computador": (id) => abrir("Excluir computador", oculto(id) + texto(`<strong>${esc(nomePc(achar(d.computadores, id)))}</strong> sai do painel e da lista dos técnicos, e o histórico dele é apagado. Ninguém mais consegue conectar nele. O MixRemote Cliente continua instalado no computador.`)
+    + marca("bloquear", 1, true, "Não deixar voltar sozinho", "Desmarcado, ele aparece de novo sem empresa enquanto o MixRemote Cliente estiver instalado. Para trazer de volta depois, use Adicionar pelo ID."), "computador-apagar", "Excluir", 1),
   "cortar-tecnico": (id) => abrir("Cortar acesso", oculto(id) + texto(`Use se o computador de <strong>${esc(achar(d.usuarios, id).nome)}</strong> for roubado ou invadido. As conexões abertas caem em poucos segundos e nenhuma nova é aceita. Para devolver o acesso, troque a senha em Editar e marque "Pode entrar no MixRemote Técnico".`), "usuario-cortar", "Cortar acesso", 1),
   "apagar-tecnico": (id) => abrir("Apagar técnico", oculto(id) + texto(`<strong>${esc(achar(d.usuarios, id).nome)}</strong> perde o acesso às empresas na hora. O histórico de atendimentos continua.`), "usuario-apagar", "Apagar técnico", 1),
   encerrar: (id) => abrir("Encerrar sessão", oculto(id) + texto(`O técnico é desconectado de <strong>${esc(nomePc(achar(d.computadores, id)))}</strong> em até 5 segundos.`), "encerrar", "Encerrar sessão", 1),
@@ -471,6 +486,7 @@ document.addEventListener("submit", async (ev) => {
   const f = ev.target, envio = f.dataset.envio, v = Object.fromEntries(new FormData(f));
   const botao = $("button:not([type=button])", f), erro = $("[data-erro]", f);
   if (envio.startsWith("computador") || ["encerrar", "servico"].includes(envio)) v.id = v.id.replace(/\s/g, ""); else if (v.id && envio !== "juntar") v.id = Number(v.id);
+  if (envio === "computador-apagar") v.bloquear = "bloquear" in v;
   if (envio === "computador") { v.empresa = v.empresa ? Number(v.empresa) : null; v.novo = v.novo === "1"; }
   if (envio === "usuario") { v.ativo = v.ativo === "on"; v.perfil = v.perfil ? Number(v.perfil) : null; }
   if (envio === "perfil") {
@@ -495,7 +511,7 @@ document.addEventListener("submit", async (ev) => {
     $("#janela").close();
     await atualizar(true);
     if (envio === "servico") buscarServicos();
-    avisar({ encerrar: "Pedido enviado ao computador.", servico: "Pedido enviado ao computador." }[envio] ?? "Salvo.");
+    avisar({ encerrar: "Pedido enviado ao computador.", "computador-id": "Pedido enviado.", "computador-apagar": "Computador excluído.", servico: "Pedido enviado ao computador." }[envio] ?? "Salvo.");
   } catch (e) {
     if (e) { erro.textContent = e.message; erro.hidden = false; }
   } finally { botao.disabled = false; }
@@ -510,6 +526,9 @@ addEventListener("hashchange", () => {
 let antes = "";
 async function atualizar(forcar) {
   const novo = await pedir("tudo");
+  // O computador escolhido acabou de mudar de ID: continua escolhido.
+  const mudou = d?.computadores.find((c) => c.id === escolhido)?.troca?.novo;
+  if (mudou && !achar(novo.computadores, escolhido) && achar(novo.computadores, mudou)) escolhido = mudou;
   d = novo;
   // Redesenha só quando algo mudou ou quando os horários precisam andar.
   const agora = JSON.stringify({ ...novo, agora: Math.floor(novo.agora / 60) });

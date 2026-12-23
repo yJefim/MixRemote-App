@@ -244,6 +244,35 @@ pub fn atender_painel(sinal: &str) {
     let _ = sinal;
 }
 
+/// O servidor de IDs é quem aceita ou recusa o número. Recusado ou sem resposta, o ID anterior volta.
+#[cfg(windows)]
+async fn trocar_id(de: &str, novo: &str) -> Result<(), String> {
+    if !(6..=10).contains(&novo.len()) || novo.starts_with('0') || !novo.bytes().all(|c| c.is_ascii_digit()) {
+        return Err("Número inválido.".to_owned());
+    }
+    let por = |id: &str| {
+        Config::set_key_confirmed(false);
+        Config::set_id(id);
+    };
+    por(novo);
+    let mut erro = "O servidor de IDs não respondeu a tempo. O computador continua com o ID anterior.";
+    for _ in 0..90 {
+        hbb_common::sleep(0.5).await;
+        // Número de outro computador: o programa recebe a recusa e sorteia um ID (`Config::update_id`).
+        if Config::get_id() != novo {
+            erro = "Esse ID já pertence a outro computador no servidor. Escolha outro número.";
+            break;
+        }
+        if Config::get_key_confirmed() {
+            hbb_common::log::info!("ID trocado pelo painel: {de} para {novo}");
+            return Ok(());
+        }
+    }
+    hbb_common::log::warn!("troca do ID {de} para {novo}: {erro}");
+    por(de);
+    Err(erro.to_owned())
+}
+
 /// Enquanto alguém olha a lista, busca a cada 2 segundos, para o pedido não esperar o próximo aviso.
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]
@@ -255,6 +284,15 @@ async fn atender(endereco: &str) -> hbb_common::ResultType<()> {
     let mut fim = Instant::now() + Duration::from_secs(60);
     while Instant::now() < fim {
         let pedido = falar(endereco, json!({ "acao": "buscar" })).await?;
+        if let Some(novo) = pedido["trocar"].as_str() {
+            let de = Config::get_id();
+            let resposta = match trocar_id(&de, novo).await {
+                Ok(()) => json!({ "acao": "trocado", "de": de }),
+                Err(e) => json!({ "acao": "troca-falhou", "erro": e }),
+            };
+            falar(endereco, resposta).await?;
+            continue;
+        }
         let mut resposta = json!({ "acao": "resultado" });
         if let (Some(n), Some(servico)) = (pedido["acao"].as_i64(), pedido["servico"].as_str()) {
             let acao = match pedido["fazer"].as_str() {

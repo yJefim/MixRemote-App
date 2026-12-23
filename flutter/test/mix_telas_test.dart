@@ -60,6 +60,8 @@ final _acoesCliente = AcoesCliente(
     instalar: () {},
     ligar: () {},
     configurar: () {},
+    abrirInstalado: () {},
+    reinstalar: () {},
     permitir: (_, __) {});
 
 const _medidas = {
@@ -125,6 +127,10 @@ void main() {
           dados: const DadosCliente(
               id: '1849210394', computador: 'DESKTOP-NOME-COMPRIDO-DEMAIS', versao: 'v1.5.5', tecnicos: 1, permissoes: {'enable-file-transfer': false}),
           acoes: _acoesCliente)
+    ),
+    'cliente-arquivo': (
+      tamanhoCliente,
+      TelaCliente(dados: const DadosCliente(id: '', versao: 'v1.5.5', ligacao: Ligacao.arquivo), acoes: _acoesCliente)
     ),
     'cliente-instalar': (
       tamanhoCliente,
@@ -407,21 +413,20 @@ void main() {
     expect(find.text('Financeiro 04'), findsNothing);
   });
 
-  testWidgets('a aba da empresa abre no começo e mostra só o IP na tabela', (t) async {
+  testWidgets('a aba da empresa abre no começo e não repete a empresa nos cartões', (t) async {
     final pcs = [
       for (var i = 0; i < 40; i++)
         Pc(id: '${500000000 + i}', nome: 'Caixa $i', ip: '192.168.10.$i', empresa: 1, empresaNome: 'Clínica Modelo')
     ];
     await abrir(t, const Size(1320, 792),
         TelaTecnico(dados: DadosTecnico(tecnico: 'Lucas Mendes', empresas: _cheio.empresas, pcs: pcs), acoes: _acoesTecnico));
-    expect(find.text('EMPRESA / IP'), findsOneWidget);
+    expect(find.text('Clínica Modelo'), findsAtLeastNWidgets(6));
     await t.dragFrom(const Offset(500, 600), const Offset(0, -500));
     await t.pumpAndSettle();
     expect(find.text('Conectar pelo ID'), findsNothing);
     await t.tap(find.text('Clínica Modelo').first);
     await t.pumpAndSettle();
     expect(find.text('Conectar pelo ID'), findsOneWidget);
-    expect(find.text('IP'), findsOneWidget);
     // Menu, aba, título e inspetor.
     expect(find.text('Clínica Modelo'), findsNWidgets(4));
   });
@@ -449,6 +454,8 @@ void main() {
                 instalar: () {},
                 ligar: () {},
                 configurar: () {},
+                abrirInstalado: () {},
+                reinstalar: () {},
                 permitir: (k, _) => mudadas.add(k))));
     for (var i = 0; i < 15; i++) {
       await t.sendKeyEvent(LogicalKeyboardKey.tab);

@@ -9,6 +9,7 @@ mod cofre;
 mod porta;
 mod seguranca;
 mod servicos;
+mod trocas;
 
 use axum::{
     body::Bytes,
@@ -38,7 +39,7 @@ const MAX_POR_DIA_SEM_EMPRESA: i64 = 50;
 /// Cada conferência de senha usa 19 MB de memória.
 const MAX_CONFERENCIAS: usize = 2;
 
-struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore, cofre: cofre::Cofre, servicos: servicos::Servicos, bilhetes: autorizacao::Bilhetes }
+struct Painel { banco: Mutex<Connection>, tentativas: seguranca::Tentativas, vagas: Semaphore, cofre: cofre::Cofre, servicos: servicos::Servicos, bilhetes: autorizacao::Bilhetes, trocas: trocas::Trocas }
 type E = State<Arc<Painel>>;
 
 struct Erro(StatusCode, String);
@@ -86,6 +87,31 @@ fn conhecido(c: &Connection, v: &Value, assinante: Option<&str>) -> Result<Optio
     Ok(Some(id))
 }
 
+enum Outro { Conhecido(String), Esperar, Nao }
+/// Um computador já cadastrado que aparece com outro ID continua sendo o mesmo: a chave e o identificador dele provam.
+/// O nome, a empresa e o histórico passam para o ID novo.
+fn com_outro_id(c: &Connection, trocas: &trocas::Trocas, v: &Value, assinante: &str, t: i64) -> Result<Outro, Erro> {
+    let (id, uuid) = (texto(v, "id", 24), texto(v, "uuid", 200));
+    if !id_valido(&id) || uuid.is_empty() || c.query_row("SELECT 1 FROM computadores WHERE id=?1", [&id], |_| Ok(())).optional()?.is_some() { return Ok(Outro::Nao); }
+    let mesmos: Vec<(String, i64, i64)> = c.prepare_cached("SELECT id, coalesce(visto,0), vez FROM computadores WHERE chave=?1 AND uuid=?2 LIMIT 2")?
+        .query_map(params![assinante, uuid], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?.collect::<Result<_, _>>()?;
+    let [(de, visto, vez)] = &mesmos[..] else { return Ok(Outro::Nao) };
+    // Um aviso gravado na rede antes da troca não pode desfazer nada.
+    if v["vez"].as_i64().unwrap_or(0) <= *vez { return Ok(Outro::Esperar); }
+    let pedida = v["acao"] == "trocado" && v["de"] == de.as_str() && trocas.confirmar(de, &id);
+    if !pedida && *visto >= t - LIGADO {
+        return Ok(if trocas.esperar(&id, t) { Outro::Esperar } else { Outro::Nao });
+    }
+    banco::trocar_id(c, de, &id)?;
+    trocas.esquecer(de);
+    trocas.reconhecido(&id);
+    Ok(Outro::Conhecido(id))
+}
+/// O administrador excluiu este computador e pediu para ele não voltar sozinho.
+fn excluido(c: &Connection, v: &Value) -> Result<bool, Erro> {
+    Ok(c.query_row("SELECT 1 FROM excluidos WHERE uuid=?1 OR (uuid='' AND id=?2)", params![texto(v, "uuid", 200), texto(v, "id", 24)], |_| Ok(())).optional()?.is_some())
+}
+
 /// Refaz o que o Cliente informou, só com os campos conhecidos e em quantidade limitada.
 fn desempenho(v: &Value, t: i64) -> Option<Value> {
     if !v.is_object() { return None; }
@@ -110,7 +136,7 @@ fn sinal(p: &Painel, c: &Connection, v: &Value, de: IpAddr, assinante: Option<&s
     let Some(id) = conhecido(c, v, assinante)? else {
         let existe = c.query_row("SELECT 1 FROM computadores WHERE id=?1", [texto(v, "id", 24)], |_| Ok(())).optional()?.is_some();
         // Desconhecido: pede os dados do computador para cadastrar.
-        return Ok(if existe { json!({}) } else { json!({ "sysinfo": true }) });
+        return Ok(if existe || excluido(c, v)? { json!({}) } else { json!({ "sysinfo": true }) });
     };
     let t = agora();
     c.execute("UPDATE computadores SET visto=?1, ip=?2, desempenho=coalesce(?4, desempenho) WHERE id=?3",
@@ -131,7 +157,7 @@ fn sinal(p: &Painel, c: &Connection, v: &Value, de: IpAddr, assinante: Option<&s
         if abertas.contains(&n) && !pode_conectar(c, dono, &id)? { cortar.push(n); }
     }
     if !cortar.is_empty() { return Ok(json!({ "disconnect": cortar })); }
-    Ok(if p.servicos.chama(&id) { json!({ "mix": true }) } else { json!({}) })
+    Ok(if p.servicos.chama(&id) || p.trocas.chama(&id, t) { json!({ "mix": true }) } else { json!({}) })
 }
 
 // Clientes até a beta 0.8.0 avisam sem cifra. Valem só para o computador que ainda não assinou nenhum aviso.
@@ -160,8 +186,15 @@ fn cliente_acao(p: &Painel, v: &Value, assinante: Option<&str>, de: IpAddr) -> R
     let c = p.banco.lock().unwrap();
     // Os Clientes até a beta 0.8.0 não assinam: avisam pelo caminho antigo e ficam sem a aba Serviços.
     let Some(assinante) = assinante else { return erro("Assinatura inválida.") };
+    let mut id = conhecido(&c, v, Some(assinante))?;
+    if id.is_none() {
+        match com_outro_id(&c, &p.trocas, v, assinante, t)? {
+            Outro::Conhecido(novo) => id = Some(novo),
+            Outro::Esperar => return Ok(json!({})),
+            Outro::Nao => {}
+        }
+    }
     let assinante = Some(assinante);
-    let id = conhecido(&c, v, assinante)?;
     if let Some(id) = &id {
         let ultima: i64 = c.query_row("SELECT vez FROM computadores WHERE id=?1", [id], |l| l.get(0))?;
         let vez = v["vez"].as_i64().unwrap_or(0);
@@ -185,7 +218,9 @@ fn cliente_acao(p: &Painel, v: &Value, assinante: Option<&str>, de: IpAddr) -> R
             c.execute("INSERT OR REPLACE INTO liberadas (computador, conexao, usuario, em) VALUES (?1,?2,?3,?4)", params![id, n, dono, t])?;
             Ok(json!({ "nome": c.query_row("SELECT nome FROM usuarios WHERE id=?1", [dono], |l| l.get::<_, String>(0))? }))
         }
-        Some("buscar") => Ok(p.servicos.buscar(&id, t)),
+        Some("buscar") => Ok(match p.trocas.buscar(&id, t) { Some(novo) => json!({ "trocar": novo }), None => p.servicos.buscar(&id, t) }),
+        Some("trocado") => Ok(json!({})),
+        Some("troca-falhou") => { p.trocas.falhou(&id, &texto(v, "erro", 300), t); Ok(json!({})) }
         Some("resultado") => {
             let texto_erro = texto(v, "erro", 600);
             let lista = v["lista"].as_array().map(|l| l.iter().take(1000).map(|s| json!({
@@ -251,7 +286,7 @@ fn dados(c: &Connection, v: &Value, de: IpAddr, assinante: Option<&str>) -> Resu
     if conhecido(c, v, assinante)?.is_none() {
         let existe = c.query_row("SELECT 1 FROM computadores WHERE id=?1", [&id], |_| Ok(())).optional()?.is_some();
         let novos: i64 = c.query_row("SELECT count(*) FROM computadores WHERE empresa IS NULL", [], |l| l.get(0))?;
-        if existe || novos >= MAX_NOVOS { return Ok(()); }
+        if existe || novos >= MAX_NOVOS || excluido(c, v)? { return Ok(()); }
         c.execute("INSERT INTO computadores (id, uuid, criado, chave, vez) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, uuid, agora(), assinante, v["vez"].as_i64().unwrap_or(0)])?;
     }
     c.execute(
@@ -312,6 +347,11 @@ fn pode_conectar(c: &Connection, usuario: i64, computador: &str) -> Result<bool,
          WHERE u.id=?1 AND u.ativo=1 AND (u.adm=1 OR (p.conectar=1 AND c.empresa IS NOT NULL
            AND (p.todas=1 OR c.empresa IN (SELECT empresa FROM perfil_empresas WHERE perfil=p.id))))",
         params![usuario, computador], |_| Ok(())).optional()?.is_some())
+}
+
+fn em_sessao(c: &Connection, computador: &str) -> Result<bool, Erro> {
+    Ok(c.query_row("SELECT 1 FROM conexoes x JOIN computadores c ON c.id=x.computador WHERE c.id=?1 AND x.fim IS NULL AND c.visto>=?2",
+        params![computador, agora() - LIGADO], |_| Ok(())).optional()?.is_some())
 }
 
 fn quem(c: &Connection, token: &str, adm: bool) -> Result<Quem, Erro> {
@@ -541,6 +581,7 @@ fn tec_computador(p: &Painel, token: &str, v: &Value, unico: [u8; 32]) -> Result
             params![e, pode.todas, pode.perfil], |_| Ok(())).optional().map(|x| x.is_some());
         let Some(empresa) = empresa else { return erro("Escolha a empresa do computador.") };
         if !ve(empresa)? { return erro("Essa empresa não está mais na sua lista."); }
+        if c.query_row("SELECT 1 FROM excluidos WHERE id=?1", [&id], |_| Ok(())).optional()?.is_some() { return erro("O administrador excluiu esse computador. Só ele pode cadastrar de novo."); }
         // O Cliente que apareceu sozinho ainda está sem empresa: o técnico só completa. O que já tem empresa não muda por aqui.
         let n = c.execute("INSERT INTO computadores (id, apelido, empresa, criado) VALUES (?1,?2,?3,?4)
             ON CONFLICT(id) DO UPDATE SET apelido=coalesce(nullif(excluded.apelido,''), apelido), empresa=excluded.empresa WHERE computadores.empresa IS NULL",
@@ -651,8 +692,10 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             let perfis: Vec<Value> = b.query_map([], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?, "conectar": l.get::<_, bool>(2)?,
                 "editar": l.get::<_, bool>(3)?, "todas": l.get::<_, bool>(4)?, "servicos": l.get::<_, bool>(5)?, "empresas": serde_json::from_str::<Value>(&l.get::<_, String>(6)?).unwrap_or_default() })))?
                 .collect::<Result<_, _>>()?;
+            let mut computadores = computadores(&c, &TUDO, true)?;
+            for x in &mut computadores { x["troca"] = p.trocas.ver(x["id"].as_str().unwrap_or(""), agora()); }
             return ok(json!({ "eu": eu.id, "nome": eu.nome, "agora": agora(), "versao": env!("CARGO_PKG_VERSION"),
-                "empresas": empresas(&c, &TUDO)?, "computadores": computadores(&c, &TUDO, true)?, "usuarios": usuarios, "perfis": perfis }));
+                "empresas": empresas(&c, &TUDO)?, "computadores": computadores, "usuarios": usuarios, "perfis": perfis }));
         }
         "historico" => {
             // Os sem empresa mandam avisos sem ninguém ter conferido: no máximo 100, para não esconder os atendimentos.
@@ -701,15 +744,39 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             }
             if v["novo"] == true {
                 c.execute("INSERT INTO computadores (id, criado) VALUES (?1, ?2)", params![id, agora()]).map_err(|e| repetido(e, "Esse ID já está cadastrado."))?;
+                c.execute("DELETE FROM excluidos WHERE id=?1", [&id])?; // volta a valer
             }
             let n = c.execute("UPDATE computadores SET apelido=?1, empresa=?2 WHERE id=?3", params![texto(v, "apelido", 80), empresa, id])?;
             if n == 0 { return erro("Esse computador não está mais no painel."); }
         }
         "computador-apagar" => {
             let id = texto(v, "id", 24);
-            c.execute("DELETE FROM computadores WHERE id=?1", [&id])?;
+            if em_sessao(&c, &id)? { return erro("Há um técnico conectado. Encerre a sessão antes de excluir."); }
+            let x = c.unchecked_transaction()?;
+            if v["bloquear"] == true {
+                x.execute("INSERT OR REPLACE INTO excluidos (id, uuid, em) SELECT id, uuid, ?2 FROM computadores WHERE id=?1", params![id, agora()])?;
+            }
+            x.execute("DELETE FROM computadores WHERE id=?1", [&id])?;
+            x.commit()?;
             // O número do pedido apagado pode voltar em outro computador.
             p.servicos.esquecer(&id);
+            p.trocas.esquecer(&id);
+        }
+        "computador-id" => {
+            let (id, novo, t) = (texto(v, "id", 24), texto(v, "novo", 24).replace(' ', ""), agora());
+            if !trocas::novo_valido(&novo) { return erro("Use de 6 a 10 números, sem começar com zero."); }
+            let pc = c.query_row("SELECT uuid, coalesce(visto,0) FROM computadores WHERE id=?1", [&id], |l| Ok((l.get::<_, String>(0)?, l.get::<_, i64>(1)?))).optional()?;
+            let Some((uuid, visto)) = pc else { return erro("Esse computador não está mais no painel.") };
+            if novo == id { return erro("Esse já é o ID deste computador."); }
+            if p.trocas.ocupado(&id, t) || p.trocas.ocupado(&novo, t) { return erro("Já há uma troca em andamento com esse ID. Espere terminar."); }
+            let dono: Option<String> = c.query_row("SELECT coalesce(nullif(apelido,''), nullif(nome,''), id) FROM computadores WHERE id=?1", [&novo], |l| l.get(0)).optional()?;
+            if let Some(dono) = dono { return Err(Erro(StatusCode::BAD_REQUEST, format!("Esse ID já é do computador {dono}."))); }
+            // Cadastrado à mão e nunca visto: só o cadastro muda.
+            if uuid.is_empty() { banco::trocar_id(&c, &id, &novo)?; return ok(json!({ "feito": true })); }
+            if visto < t - LIGADO { return erro("O computador precisa estar ligado para trocar o ID."); }
+            if em_sessao(&c, &id)? { return erro("Há um técnico conectado. Encerre a sessão antes de trocar o ID."); }
+            if p.servicos.ocupado(&id) { return erro("Há um pedido de serviço em andamento neste computador. Espere terminar."); }
+            p.trocas.pedir(&id, &novo, t);
         }
         "encerrar" => { c.execute("UPDATE computadores SET encerrar=1 WHERE id=?1", [texto(v, "id", 24)])?; }
         "perfil" => {
@@ -804,7 +871,7 @@ async fn pagina(ConnectInfo(a): ConnectInfo<SocketAddr>, h: HeaderMap) -> Respon
 }
 async fn arquivo(Path(nome): Path<String>) -> Response {
     let (tipo, b): (&str, &'static [u8]) = match nome.as_str() {
-        "painel.js" => ("text/javascript; charset=utf-8", include_bytes!("../pagina/painel.js")),
+        "painel.js" => return ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../pagina/painel.js").replace("{versao}", env!("CARGO_PKG_VERSION"))).into_response(),
         "painel.css" => ("text/css; charset=utf-8", include_bytes!("../pagina/painel.css")),
         "logo.png" => ("image/png", include_bytes!("../pagina/logo.png")),
         "alata.woff2" => ("font/woff2", include_bytes!("../pagina/alata.woff2")),
@@ -869,7 +936,7 @@ async fn main() {
         }
         return;
     }
-    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS), cofre: cofre::Cofre::novo(&banco), servicos: Default::default(), bilhetes: Default::default() });
+    let p = Arc::new(Painel { banco: Mutex::new(c), tentativas: Default::default(), vagas: Semaphore::new(MAX_CONFERENCIAS), cofre: cofre::Cofre::novo(&banco), servicos: Default::default(), bilhetes: Default::default(), trocas: Default::default() });
     let (copia, nome) = (p.clone(), banco.clone());
     std::thread::spawn(move || loop {
         if let Err(e) = banco::copiar(&copia.banco.lock().unwrap(), &nome) { eprintln!("cópia do cadastro: {e}"); }
@@ -889,6 +956,30 @@ async fn main() {
 
 #[cfg(test)]
 mod testes {
+    use super::*;
+    /// O computador trocou de ID sem passar pelo painel (o servidor de IDs recusou o antigo, por exemplo).
+    #[test]
+    fn o_cadastro_acompanha_o_computador_que_mudou_de_id() {
+        let nome = std::env::temp_dir().join(format!("troca-{}.db", std::process::id()));
+        std::fs::remove_file(&nome).ok();
+        let c = banco::abrir(nome.to_str().unwrap()).unwrap();
+        c.execute_batch("INSERT INTO empresas (id, nome) VALUES (1,'Loja');
+            INSERT INTO computadores (id, uuid, chave, vez, empresa, apelido, visto, criado) VALUES ('111111','u','k',5,1,'Caixa',1000,1);
+            INSERT INTO conexoes (computador, conexao, inicio, fim) VALUES ('111111',1,1,2);").unwrap();
+        let tr = trocas::Trocas::default();
+        let v = |id: &str, vez: i64| json!({ "id": id, "uuid": "u", "vez": vez, "acao": "sinal" });
+        let tenta = |v: &Value, k: &str, t: i64| com_outro_id(&c, &tr, v, k, t).ok().unwrap();
+        assert!(matches!(tenta(&v("222222", 9), "outra", 1200), Outro::Nao), "outra chave não assume");
+        assert!(matches!(tenta(&v("222222", 5), "k", 1200), Outro::Esperar), "aviso repetido não assume");
+        assert!(matches!(tenta(&v("222222", 9), "k", 1010), Outro::Esperar), "o ID antigo ainda conta como ligado");
+        c.execute("UPDATE computadores SET visto=1200", []).unwrap();
+        assert!(matches!(tenta(&v("222222", 9), "k", 1200), Outro::Nao), "os dois continuam ligados: é uma cópia do Windows");
+        assert!(matches!(tenta(&v("333333", 9), "k", 1300), Outro::Conhecido(_)));
+        let l: (String, String, i64, i64) = c.query_row("SELECT id, apelido, empresa, (SELECT count(*) FROM conexoes WHERE computador='333333') FROM computadores", [], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?))).unwrap();
+        assert_eq!(l, ("333333".into(), "Caixa".into(), 1, 1));
+        drop(c);
+        for fim in ["", "-wal", "-shm"] { std::fs::remove_file(format!("{}{fim}", nome.display())).ok(); }
+    }
     #[test]
     fn o_codigo_vale_ate_a_madrugada() {
         // 22/12/2026 08:00, 23:59 e 03:00 em Brasília; a virada é às 07:00 UTC.

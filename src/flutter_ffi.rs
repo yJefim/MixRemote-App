@@ -2779,6 +2779,14 @@ pub fn main_get_printer_names() -> SyncReturn<String> {
 }
 
 pub fn main_get_common(key: String) -> String {
+    // Caminho do MixRemote já instalado, quando esta janela é de outro arquivo. Vazio no próprio instalado.
+    if key == "mix-instalado" {
+        #[cfg(windows)]
+        if crate::platform::is_installed() && !crate::platform::is_cur_exe_the_installed() {
+            return crate::platform::windows::get_install_info().3;
+        }
+        return String::new();
+    }
     if key == "is-printer-installed" {
         #[cfg(target_os = "windows")]
         {

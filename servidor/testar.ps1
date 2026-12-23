@@ -93,6 +93,7 @@ switch ($Etapa) {
     # Atualizar por cima, como na empresa: a pessoa abre o arquivo novo, que cria a configuração do usuário dela, e instala.
     $antes = Identidade
     Start-Process $inst; Start-Sleep 25
+    Foto 'arquivo'
     Get-Process | Where-Object { $_.ProcessName -like 'MixRemoteCliente*' -and $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
     Start-Sleep 5
     Conferir 'o arquivo aberto criou a configuração do usuário' (Test-Path "$env:APPDATA\MixRemoteCliente\config\MixRemoteCliente.toml")
@@ -128,6 +129,21 @@ switch ($Etapa) {
     foreach ($n in 'Padaria Exemplo', 'Clinica Modelo', 'Mercado Teste') { Painel 'empresa' @{ nome = $n } | Out-Null }
     $empresa = ((Painel 'tudo').empresas | Where-Object nome -eq 'Padaria Exemplo').id
     Painel 'computador' @{ id = $id; apelido = 'Caixa 02'; empresa = $empresa } | Out-Null
+    # Trocar o ID pelo painel. O primeiro número já é de outro computador no servidor de IDs, que recusa.
+    function Pc($n) { (Painel 'tudo').computadores | Where-Object id -eq $n }
+    node servidor\painel\testes\ocupar-id.mjs 450000701
+    Painel 'computador-id' @{ id = $id; novo = '450000701' } | Out-Null
+    $motivo = Esperar 'ID de outro computador é recusado' 120 { (Pc $id).troca.erro }
+    Conferir "o painel diz o motivo ($motivo)" ($motivo -match 'pertence a outro')
+    Conferir 'e o ID anterior continua' ((Cliente '--get-id') -eq $id)
+    Esperar 'Cliente ligado antes da troca' 60 { (Pc $id).ligado } | Out-Null
+    Painel 'computador-id' @{ id = $id; novo = '450000702' } | Out-Null
+    $trocado = Esperar 'ID trocado pelo painel' 120 { Pc '450000702' }
+    Conferir 'a troca chegou ao computador' ((Cliente '--get-id') -eq '450000702')
+    Conferir 'nome e empresa continuam depois da troca' ($trocado.apelido -eq 'Caixa 02' -and $trocado.empresa -eq $empresa -and -not (Pc $id))
+    $id = '450000702'
+    Restart-Service MixRemoteCliente -Force; Start-Sleep 15
+    Conferir 'reiniciar mantém o ID trocado' ((Cliente '--get-id') -eq $id)
     $perfil = ((Painel 'tudo').perfis | Where-Object conectar | Select-Object -First 1).id
     Painel 'usuario' @{ nome = 'Lucas Teste'; usuario = 'lucas'; senha = $senhaPainel; perfil = $perfil } | Out-Null
     $rede = ((Get-Content servidor\configuracao-dos-programas.txt)[0] -split ': ')[1]

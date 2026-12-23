@@ -33,6 +33,10 @@ class _MixClienteState extends State<MixCliente> {
   int _tecnicos = 0;
   String _versao = '', _erro = '';
 
+  /// O programa instalado, quando esta janela foi aberta pelo arquivo de instalação. O serviço do Windows só
+  /// conversa com o instalado, então aqui não dá para mostrar o ID nem a senha.
+  String _instalado = '';
+
   @override
   void initState() {
     super.initState();
@@ -59,6 +63,7 @@ class _MixClienteState extends State<MixCliente> {
 
   /// O mesmo que o aviso de situação da tela original (OnlineStatusWidget) fazia.
   Future<void> _atualizar() async {
+    _instalado = bind.mainGetCommonSync(key: 'mix-instalado');
     final s = jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
     final n = s['status_num'];
     stateGlobal.svcStatus.value = n == 1
@@ -68,7 +73,9 @@ class _MixClienteState extends State<MixCliente> {
             : SvcStatus.notReady;
     _tecnicos = s['video_conn_count'] is int ? s['video_conn_count'] : 0;
     stateGlobal.videoConnCount.value = _tecnicos;
-    _ligacao = mainGetBoolOptionSync(kOptionStopService)
+    _ligacao = _instalado.isNotEmpty && n != 0 && n != 1
+        ? Ligacao.arquivo
+        : mainGetBoolOptionSync(kOptionStopService)
         ? Ligacao.parada
         : n == 1
             ? Ligacao.pronta
@@ -116,6 +123,15 @@ class _MixClienteState extends State<MixCliente> {
     }
   }
 
+  Future<void> _abrirInstalado() async {
+    try {
+      await Process.start(_instalado, [], mode: ProcessStartMode.detached);
+      await windowManager.close();
+    } catch (e) {
+      showToast('Não abriu. Use o ícone do MixRemote no menu Iniciar.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) => TelaCliente(
       dados: DadosCliente(
@@ -136,6 +152,8 @@ class _MixClienteState extends State<MixCliente> {
             if (await _autorizado()) setPasswordDialog();
           },
           instalar: _instalar,
+          abrirInstalado: _abrirInstalado,
+          reinstalar: bind.mainGotoInstall,
           ligar: () => start_service(true),
           configurar: () => DesktopTabPage.onAddSetting(),
           permitir: _permitir));

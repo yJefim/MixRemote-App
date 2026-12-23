@@ -490,10 +490,10 @@ class _TelaTecnicoState extends State<TelaTecnico> {
           [_contagem(base), if (empresa.observacao.isNotEmpty) empresa.observacao].join(' · ')
         ),
     };
-    final tabela = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    final computadores = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _filtros(base),
       const SizedBox(height: 12),
-      lista.isEmpty ? _vazio(base.isEmpty, termo) : _tabela(lista, pc, largo),
+      lista.isEmpty ? _vazio(base.isEmpty, termo) : _cartoes(lista, pc, largo),
     ]);
     // Cada aba guarda a sua rolagem.
     return ListView(key: PageStorageKey(menu), padding: const EdgeInsets.all(24), children: [
@@ -536,12 +536,12 @@ class _TelaTecnicoState extends State<TelaTecnico> {
       ],
       if (largo)
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(flex: 8, child: tabela),
+          Expanded(flex: 8, child: computadores),
           const SizedBox(width: 24),
           Expanded(flex: 4, child: pc == null ? const SizedBox() : _inspetor(pc)),
         ])
       else
-        tabela,
+        computadores,
     ]);
   }
 
@@ -635,13 +635,6 @@ class _TelaTecnicoState extends State<TelaTecnico> {
         Text(b, maxLines: 1, overflow: TextOverflow.ellipsis, style: deBaixo ?? Mix.corpo(12, cor: Mix.suave)),
       ]);
 
-  static Widget _selo(Pc p) => switch (p.estado) {
-        Estado.sessao => const Selo.azul('Em sessão'),
-        Estado.online => const Selo.ok('Online'),
-        Estado.offline => const Selo.erro('Offline'),
-        Estado.aguardando => const Selo.alerta('Aguardando'),
-      };
-
   static String _quando(int? s) {
     if (s == null) return '—';
     if (s < 60) return 'agora';
@@ -650,80 +643,86 @@ class _TelaTecnicoState extends State<TelaTecnico> {
     return 'há ${s ~/ 86400} d';
   }
 
-  Widget _tabela(List<Pc> lista, Pc? pc, bool largo) {
+  /// Um cartão por computador, como no painel. O fundo colorido é só de quem está ligado.
+  Widget _cartoes(List<Pc> lista, Pc? pc, bool largo) {
     final naEmpresa = menu.startsWith('e');
-    return Cartao(
-        margem: EdgeInsets.zero,
-        raio: 8,
-        child: LayoutBuilder(builder: (_, t) {
-          final comSinal = t.maxWidth >= 640;
-          Widget linha(List<Widget> c) => Row(children: [
-                Expanded(flex: 32, child: c[0]),
-                Expanded(flex: 26, child: c[1]),
-                SizedBox(width: 118, child: Align(alignment: Alignment.centerLeft, child: c[2])),
-                if (comSinal) SizedBox(width: 108, child: c[3]),
-                SizedBox(width: largo ? 104 : 140, child: Align(alignment: Alignment.centerRight, child: c[4])),
-              ]);
-          return Column(children: [
-            Container(
-                color: Mix.baixa,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
-                child: linha([
-                  const Rotulo('Dispositivo'),
-                  Rotulo(naEmpresa ? 'IP' : 'Empresa / IP'),
-                  const Rotulo('Status'),
-                  const Rotulo('Último sinal'),
-                  const Rotulo('Ação')
-                ])),
-            for (final p in lista) ...[
-              Container(height: 1, color: Mix.linha),
-              Material(
-                  color: largo && p.id == pc?.id ? Mix.baixa : Mix.branco,
-                  child: InkWell(
-                      hoverColor: Mix.baixa,
-                      onTap: () => setState(() => escolhido = p.id),
-                      onDoubleTap: d.podeConectar ? () => a.conectar(p.id) : null,
-                      child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-                          child: linha([
-                            Padding(
-                                padding: const EdgeInsets.only(right: 12),
-                                child: _duas(p.nome, 'ID ${idBonito(p.id)}')),
-                            Padding(
-                                padding: const EdgeInsets.only(right: 12),
-                                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                  if (!naEmpresa)
-                                    Text(p.empresaNome.isEmpty ? 'Sem empresa' : p.empresaNome,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Mix.corpo(12)),
-                                  Text(p.ip.isEmpty ? '—' : p.ip,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Mix.mono(13, cor: Mix.suave)),
-                                ])),
-                            _selo(p),
-                            Text(_quando(p.visto), maxLines: 1, style: Mix.mono(13)),
-                            Row(mainAxisSize: MainAxisSize.min, children: [
-                              if (!largo && d.podeConectar)
-                                InkWell(
-                                    onTap: () => a.conectar(p.id, arquivos: true),
-                                    child: const Tooltip(
-                                        message: 'Enviar arquivos',
-                                        child: Padding(
-                                            padding: EdgeInsets.all(5),
-                                            child: Icon(Icons.folder_copy_outlined, size: 18, color: Mix.primaria)))),
-                              if (!largo) const SizedBox(width: 4),
-                              if (d.podeConectar) Botao(p.estado == Estado.offline ? 'Tentar' : 'Conectar',
-                                  pequeno: true,
-                                  tipo: p.estado == Estado.offline ? TipoBotao.secundario : TipoBotao.primario,
-                                  aoClicar: () => a.conectar(p.id)),
-                            ]),
-                          ])))),
-            ],
-          ]);
-        }));
+    Widget cartao(Pc p) {
+      final ligado = _passa(p, 'online'), android = p.sistema.toLowerCase().contains('android');
+      final fundo = !ligado ? Mix.linha.withOpacity(.55) : android ? Mix.secundaria : Mix.primaria;
+      final letra = ligado ? Mix.branco : Mix.suave;
+      final (ponto, situacao) = switch (p.estado) {
+        Estado.sessao => (Mix.primaria, 'Em sessão'),
+        Estado.online => (Mix.ok, 'Online'),
+        Estado.offline => (Mix.erro, 'Offline'),
+        Estado.aguardando => (Mix.alerta, 'Aguardando'),
+      };
+      final escolhido = largo && p.id == pc?.id;
+      return Material(
+          color: Mix.branco,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: escolhido ? Mix.primaria : Mix.linha, width: escolhido ? 3 : 1)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+              hoverColor: Mix.baixa,
+              onTap: () => setState(() => this.escolhido = p.id),
+              onDoubleTap: d.podeConectar ? () => a.conectar(p.id) : null,
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Ink(
+                    height: 124,
+                    color: fundo,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Icon(android ? Icons.android : Icons.desktop_windows_outlined, size: 32, color: letra),
+                      const SizedBox(height: 6),
+                      Text(p.nome,
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Mix.corpo(14, cor: letra, peso: FontWeight.w600, altura: 1.25)),
+                      if (!naEmpresa)
+                        Text(p.empresaNome.isEmpty ? 'Sem empresa' : p.empresaNome,
+                            maxLines: 1, overflow: TextOverflow.ellipsis, style: Mix.corpo(12, cor: letra)),
+                    ])),
+                Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      Text(idBonito(p.id), maxLines: 1, overflow: TextOverflow.ellipsis, style: Mix.mono(14, peso: FontWeight.w600)),
+                      const SizedBox(height: 2),
+                      Row(children: [
+                        Container(width: 8, height: 8, decoration: BoxDecoration(color: ponto, shape: BoxShape.circle)),
+                        const SizedBox(width: 6),
+                        Expanded(
+                            child: Text(situacao,
+                                maxLines: 1, overflow: TextOverflow.ellipsis, style: Mix.corpo(12, cor: Mix.suave))),
+                        // Na tela estreita não há o detalhe ao lado, onde ficam estes botões.
+                        if (!largo && d.podeEditar && d.empresas.isNotEmpty)
+                          _atalho(Icons.edit_outlined, 'Mudar nome e empresa', () => a.editar(p)),
+                        if (!largo && d.podeConectar)
+                          _atalho(Icons.folder_copy_outlined, 'Enviar arquivos', () => a.conectar(p.id, arquivos: true)),
+                      ]),
+                      if (d.podeConectar) ...[
+                        const SizedBox(height: 10),
+                        Botao(p.estado == Estado.offline ? 'Tentar' : 'Conectar',
+                            pequeno: true,
+                            tipo: p.estado == Estado.offline ? TipoBotao.secundario : TipoBotao.primario,
+                            aoClicar: () => a.conectar(p.id)),
+                      ],
+                    ])),
+              ])));
+    }
+
+    return LayoutBuilder(builder: (_, t) {
+      final colunas = ((t.maxWidth + 12) / 182).floor().clamp(1, 8);
+      final w = (t.maxWidth - 12 * (colunas - 1)) / colunas;
+      return Wrap(spacing: 12, runSpacing: 12, children: [for (final p in lista) SizedBox(width: w - .01, child: cartao(p))]);
+    });
   }
+
+  static Widget _atalho(IconData icone, String nome, VoidCallback aoClicar) => InkWell(
+      onTap: aoClicar,
+      child: Tooltip(
+          message: nome, child: Padding(padding: const EdgeInsets.all(3), child: Icon(icone, size: 18, color: Mix.primaria))));
 
   Widget _inspetor(Pc p) {
     Widget caixa(String nome, String valor, {bool mono = false}) => Container(
@@ -788,6 +787,8 @@ class _TelaTecnicoState extends State<TelaTecnico> {
           ]),
           const SizedBox(height: 12),
           caixa('Empresa', p.empresaNome),
+          const SizedBox(height: 12),
+          caixa('Último sinal', _quando(p.visto)),
           const SizedBox(height: 12),
           caixa(p.estado == Estado.sessao ? 'Técnico conectado' : 'Usuário do Windows',
               p.estado == Estado.sessao ? (p.tecnico ?? 'Sem identificação') : p.usuario),

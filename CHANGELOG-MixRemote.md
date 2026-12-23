@@ -2,7 +2,17 @@
 
 Cada commit nosso informa a versão. O histórico anterior é do RustDesk.
 
-## beta 0.11.0 (23/12/2026)
+## beta 0.12.0 (23/12/2026)
+
+- **Mudar o ID pelo painel:** botão novo no detalhe do computador. O número muda também no MixRemote Cliente, e o nome, a empresa e o histórico continuam. Um número que já é de outro computador é recusado, e o anterior fica. O computador precisa estar ligado, sem técnico conectado e com o Cliente desta versão.
+- **Excluir pelo painel:** o computador sai do painel e da lista dos técnicos e não volta sozinho. Para trazer de volta, use Adicionar pelo ID.
+- **ID que muda sem o painel pedir:** o cadastro agora acompanha o computador, que é reconhecido pela chave dele. Antes ele aparecia como novo, sem empresa.
+- **Técnico em cartões:** os computadores aparecem em quadrados, como no painel.
+- **Cliente:** quem abre o arquivo de instalação com o programa já instalado vê "O MixRemote já está instalado" e o botão para abrir ou atualizar, em vez de "Sem contato com o servidor".
+- **Painel:** os ícones novos aparecem logo depois de atualizar.
+- Atualize o servidor primeiro e depois os Técnicos e os Clientes.
+
+## beta 0.11.0 (23/12/2026, não publicada: saiu junto com a 0.12.0)
 
 - **Cadastro pelo técnico:** botões **Nova empresa**, **Editar empresa** e **Novo computador** no MixRemote Técnico. O que ele grava aparece no painel e para os outros técnicos em até 10 segundos. Excluir empresa ou computador continua só no painel.
 - **Perfis:** a permissão se chama "Cadastrar e editar empresas e computadores". O perfil Técnico passa a ter essa permissão ao atualizar; o administrador pode desligar.

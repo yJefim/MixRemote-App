@@ -556,3 +556,57 @@ test("o técnico cadastra e edita, os outros recebem, e excluir é só do admini
   for (const acao of ["empresa-apagar", "computador-apagar"]) assert.equal((await faz("jana", acao, { id: acao === "empresa-apagar" ? sul : "610000001" })).s, 404);
   assert.ok(await emp("Rede Sul")); assert.ok(await vePc("jana", "610000001"));
 });
+
+test("mudar o ID: o Cliente troca, confirma, e o cadastro acompanha", async () => {
+  const pc = computador(300000120), novo = "300000121";
+  const dele = async (id) => (await adm("tudo")).j.computadores.find((c) => c.id === id);
+  const mudar = (n, id = pc.id) => adm("computador-id", { id, novo: n });
+  await pc.mandar({ acao: "dados", hostname: "TROCA" });
+  await adm("empresa", { nome: "Loja Troca" });
+  const empresa = (await adm("tudo")).j.empresas.find((e) => e.nome === "Loja Troca").id;
+  await adm("computador", { id: pc.id, apelido: "Caixa T", empresa });
+  await pc.mandar({ acao: "conexao", conn_id: 7, peer: ["1", "Lia"], type: 0 });
+  assert.match((await mudar(novo)).j.erro, /técnico conectado/);
+  await pc.mandar({ acao: "conexao", conn_id: 7, action: "close" });
+  for (const ruim of ["12345", "012345678", "abcdefg", "12345678901", ""]) assert.equal((await mudar(ruim)).s, 400, ruim);
+  assert.match((await mudar(PC.id)).j.erro, /já é do computador/);
+  assert.equal((await mudar("300 000 121")).s, 200);
+  assert.match((await mudar("300000122")).j.erro, /em andamento/);
+  assert.equal((await dele(pc.id)).troca.novo, novo);
+  assert.deepEqual(await pc.mandar({ acao: "sinal" }), { mix: true });
+  assert.deepEqual(await pc.mandar({ acao: "buscar" }), { trocar: novo });
+  assert.deepEqual(await pc.mandar({ acao: "buscar" }), {}, "entregue uma vez só");
+  await pc.mandar({ acao: "troca-falhou", erro: "ID ocupado." });
+  assert.equal((await dele(pc.id)).troca.erro, "ID ocupado.");
+  // De novo, agora com sucesso. Enquanto o computador experimenta o número, o painel não cria outro cadastro.
+  assert.equal((await mudar(novo)).s, 200); await pc.mandar({ acao: "buscar" });
+  assert.deepEqual(await pc.mandar({ acao: "sinal", id: novo }), {}); await pc.mandar({ acao: "dados", id: novo });
+  assert.equal(await dele(novo), undefined);
+  const intruso = computador(novo); await intruso.mandar({ acao: "trocado", de: pc.id });
+  assert.equal(await dele(novo), undefined, "outro computador não confirma a troca");
+  await pc.mandar({ acao: "trocado", id: novo, de: pc.id });
+  const c = await dele(novo);
+  assert.equal(c.apelido, "Caixa T"); assert.equal(c.empresa, empresa); assert.equal(c.troca, null); assert.equal(await dele(pc.id), undefined);
+  assert.equal((await adm("historico")).j.find((h) => h.computador === novo).tecnico, "Lia");
+  assert.deepEqual(await pc.mandar({ acao: "sinal", id: novo }), {});
+  // Cadastrado à mão e nunca visto: muda na hora.
+  await adm("computador", { id: "300000130", novo: true, empresa: null });
+  assert.equal((await mudar("300000131", "300000130")).j.feito, true); assert.ok(await dele("300000131"));
+});
+
+test("excluir: o computador não volta sozinho, só quando o administrador adiciona", async () => {
+  const pc = computador(300000140), dele = async () => (await adm("tudo")).j.computadores.find((c) => c.id === pc.id);
+  await pc.mandar({ acao: "dados", hostname: "FORA" });
+  await pc.mandar({ acao: "conexao", conn_id: 3, peer: ["1", "Lia"], type: 0 });
+  assert.equal((await adm("computador-apagar", { id: pc.id, bloquear: true })).s, 400, "com técnico conectado, não");
+  await pc.mandar({ acao: "conexao", conn_id: 3, action: "close" });
+  assert.equal((await adm("computador-apagar", { id: pc.id, bloquear: true })).s, 200);
+  assert.deepEqual(await pc.mandar({ acao: "sinal" }), {}, "nem pede os dados");
+  await pc.mandar({ acao: "dados", hostname: "FORA" }); await pc.mandar({ acao: "dados", hostname: "FORA", id: "300000141" });
+  assert.equal(await dele(), undefined); assert.ok(!(await adm("tudo")).j.computadores.some((c) => c.nome === "FORA"));
+  await adm("computador", { id: pc.id, novo: true, empresa: null });
+  await pc.mandar({ acao: "dados", hostname: "FORA" });
+  assert.equal((await dele()).nome, "FORA");
+  await adm("computador-apagar", { id: pc.id });
+  assert.deepEqual(await pc.mandar({ acao: "sinal" }), { sysinfo: true }, "sem a marca, volta como novo");
+});

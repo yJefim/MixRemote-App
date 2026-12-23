@@ -5,7 +5,8 @@ import 'estilo.dart';
 /// Tamanho da tela inicial, sem a barra de título.
 const tamanhoCliente = Size(896, 520);
 
-enum Ligacao { pronta, conectando, semServidor, parada }
+/// `arquivo`: a janela é do arquivo de instalação, e o programa já está instalado.
+enum Ligacao { pronta, conectando, semServidor, parada, arquivo }
 
 class DadosCliente {
   final String id, computador, versao;
@@ -31,7 +32,7 @@ class DadosCliente {
 }
 
 class AcoesCliente {
-  final VoidCallback copiar, novaSenha, senhaFixa, instalar, ligar, configurar;
+  final VoidCallback copiar, novaSenha, senhaFixa, instalar, ligar, configurar, abrirInstalado, reinstalar;
   final void Function(String opcao, bool valor) permitir;
   const AcoesCliente(
       {required this.copiar,
@@ -40,6 +41,8 @@ class AcoesCliente {
       required this.instalar,
       required this.ligar,
       required this.configurar,
+      required this.abrirInstalado,
+      required this.reinstalar,
       required this.permitir});
 }
 
@@ -58,11 +61,13 @@ class TelaCliente extends StatelessWidget {
           child: Column(children: [
             _topo(),
             Expanded(
-                child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Expanded(child: _rolavel(_codigo())),
-              Container(width: 1, color: Mix.linha),
-              Expanded(child: Container(color: Mix.superficie, child: _rolavel(_suporte()))),
-            ])),
+                child: d.ligacao == Ligacao.arquivo
+                    ? _rolavel(_jaInstalado())
+                    : Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                        Expanded(child: _rolavel(_codigo())),
+                        Container(width: 1, color: Mix.linha),
+                        Expanded(child: Container(color: Mix.superficie, child: _rolavel(_suporte()))),
+                      ])),
           ])));
 
   /// Ocupa a altura toda e rola quando a letra do Windows está aumentada.
@@ -87,10 +92,31 @@ class TelaCliente extends StatelessWidget {
           Ligacao.conectando => const Selo.alerta('Conectando ao servidor'),
           Ligacao.semServidor => const Selo.erro('Sem contato com o servidor'),
           Ligacao.parada => const Selo.erro('Serviço parado'),
+          Ligacao.arquivo => const Selo.azul('Arquivo de instalação'),
         },
-        const SizedBox(width: 12),
-        BotaoIcone(Icons.settings_outlined, 'Configurações', aoClicar: a.configurar),
+        if (d.ligacao != Ligacao.arquivo) ...[
+          const SizedBox(width: 12),
+          BotaoIcone(Icons.settings_outlined, 'Configurações', aoClicar: a.configurar),
+        ],
       ]));
+
+  /// Só o programa instalado conversa com o serviço do Windows: daqui não dá para mostrar o ID nem a senha.
+  Widget _jaInstalado() => Center(
+      child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Icon(Icons.check_circle_outline, size: 48, color: Mix.ok),
+            const SizedBox(height: 16),
+            Text('O MixRemote já está instalado', textAlign: TextAlign.center, style: Mix.titulo(24)),
+            const SizedBox(height: 8),
+            Text('Você abriu o arquivo de instalação. O ID e a senha aparecem no programa instalado.',
+                textAlign: TextAlign.center, style: Mix.corpo(14, cor: Mix.suave, altura: 1.5)),
+            const SizedBox(height: 24),
+            Botao('Abrir o MixRemote', icone: Icons.open_in_new, aoClicar: a.abrirInstalado),
+            const SizedBox(height: 12),
+            Botao('Atualizar com este arquivo',
+                icone: Icons.download, tipo: TipoBotao.secundario, aoClicar: a.reinstalar),
+          ])));
 
   Widget _codigo() => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         const Rotulo('Seu código de acesso', cor: Mix.primaria),
