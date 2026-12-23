@@ -6,6 +6,7 @@ mod autorizacao;
 mod banco;
 mod codigo;
 mod cofre;
+mod empresa;
 mod porta;
 mod seguranca;
 mod servicos;
@@ -451,9 +452,10 @@ fn derrubar(c: &Connection, id: i64, fica: &str) -> Result<(), Erro> {
 // ---------------------------------------------------------------- listas
 
 fn empresas(c: &Connection, pode: &Pode) -> Result<Vec<Value>, Erro> {
-    let mut b = c.prepare_cached("SELECT id, nome, observacao FROM empresas
+    let mut b = c.prepare_cached("SELECT id, nome, observacao, cnpj, servidor FROM empresas
         WHERE ?1 OR id IN (SELECT empresa FROM perfil_empresas WHERE perfil=?2) ORDER BY nome COLLATE NOCASE")?;
-    let l = b.query_map(params![pode.todas, pode.perfil], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?, "observacao": l.get::<_, String>(2)? })))?;
+    let l = b.query_map(params![pode.todas, pode.perfil], |l| Ok(json!({ "id": l.get::<_, i64>(0)?, "nome": l.get::<_, String>(1)?, "observacao": l.get::<_, String>(2)?,
+        "cnpj": empresa::com_pontos(&l.get::<_, String>(3)?), "servidor": l.get::<_, String>(4)? })))?;
     Ok(l.collect::<Result<_, _>>()?)
 }
 
@@ -550,18 +552,18 @@ fn tec_empresa(p: &Painel, token: &str, v: &Value, unico: [u8; 32]) -> Result<Va
     let c = p.banco.lock().unwrap();
     let pode = pode(&c, quem(&c, token, false)?.id)?;
     if !pode.editar { return Err(Erro(StatusCode::FORBIDDEN, "O seu perfil não permite mudar empresas.".into())); }
-    let (nome, obs) = (texto(v, "nome", 80), texto(v, "observacao", 400));
-    if nome.is_empty() { return erro("Escreva o nome da empresa."); }
+    let e = empresa::ler(v)?;
     uma_vez(&c, unico, agora())?;
-    let aviso = |e| repetido(e, "Já existe uma empresa com esse nome. Se ela não aparece para você, fale com o administrador.");
+    let aviso = |x| e.repetida(x, " Se ela não aparece para você, fale com o administrador.");
     if let Some(id) = v["id"].as_i64() {
-        let n = c.execute("UPDATE empresas SET nome=?1, observacao=?2 WHERE id=?3 AND (?4 OR id IN (SELECT empresa FROM perfil_empresas WHERE perfil=?5))",
-            params![nome, obs, id, pode.todas, pode.perfil]).map_err(aviso)?;
+        if c.query_row("SELECT 1 FROM empresas WHERE id=?1 AND (?2 OR id IN (SELECT empresa FROM perfil_empresas WHERE perfil=?3))",
+            params![id, pode.todas, pode.perfil], |_| Ok(())).optional()?.is_none() { return erro("Essa empresa não está mais na sua lista."); }
+        let n = e.gravar(&c, Some(id)).map_err(aviso)?;
         if n == 0 { return erro("Essa empresa não está mais na sua lista."); }
         return Ok(json!({ "id": id }));
     }
     let x = c.unchecked_transaction()?;
-    x.execute("INSERT INTO empresas (nome, observacao) VALUES (?1, ?2)", params![nome, obs]).map_err(aviso)?;
+    e.gravar(&x, None).map_err(aviso)?;
     let id = x.last_insert_rowid();
     // Quem só vê algumas empresas passa a ver também a que criou, junto com os colegas do mesmo perfil.
     if !pode.todas { x.execute("INSERT INTO perfil_empresas (perfil, empresa) VALUES (?1, ?2)", params![pode.perfil, id])?; }
@@ -726,12 +728,8 @@ fn adm_acao(p: &Painel, acao: &str, v: &Value, token: &str, de: IpAddr) -> R {
             return ok(json!(l));
         }
         "empresa" => {
-            let (nome, obs) = (texto(v, "nome", 80), texto(v, "observacao", 400));
-            if nome.is_empty() { return erro("Escreva o nome da empresa."); }
-            let n = match numero("id") {
-                Some(id) => c.execute("UPDATE empresas SET nome=?1, observacao=?2 WHERE id=?3", params![nome, obs, id]),
-                None => c.execute("INSERT INTO empresas (nome, observacao) VALUES (?1, ?2)", params![nome, obs]),
-            }.map_err(|e| repetido(e, "Já existe uma empresa com esse nome."))?;
+            let e = empresa::ler(v)?;
+            let n = e.gravar(&c, numero("id")).map_err(|x| e.repetida(x, ""))?;
             if n == 0 { return erro("Essa empresa não existe mais."); }
         }
         "empresa-apagar" => { c.execute("DELETE FROM empresas WHERE id=?1", [numero("id")])?; }

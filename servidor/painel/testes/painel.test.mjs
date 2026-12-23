@@ -610,3 +610,21 @@ test("excluir: o computador não volta sozinho, só quando o administrador adici
   await adm("computador-apagar", { id: pc.id });
   assert.deepEqual(await pc.mandar({ acao: "sinal" }), { sysinfo: true }, "sem a marca, volta como novo");
 });
+
+test("CNPJ e servidor da empresa", async () => {
+  const dela = async (nome) => (await adm("tudo")).j.empresas.find((e) => e.nome === nome);
+  assert.match((await adm("empresa", { nome: "Com CNPJ", cnpj: "11.222.333/0001-82" })).j.erro, /CNPJ inválido/);
+  assert.equal((await adm("empresa", { nome: "Com CNPJ", cnpj: "11222333000181", servidor: "SRV-LOJA" })).s, 200);
+  const e = await dela("Com CNPJ"); assert.equal(e.cnpj, "11.222.333/0001-81"); assert.equal(e.servidor, "SRV-LOJA");
+  assert.match((await adm("empresa", { nome: "Outra", cnpj: "11.222.333/0001-81" })).j.erro, /esse CNPJ/);
+  assert.match((await adm("empresa", { nome: "com cnpj" })).j.erro, /esse nome/);
+  for (const nome of ["Sem 1", "Sem 2"]) assert.equal((await adm("empresa", { nome, cnpj: "", servidor: "" })).s, 200, "sem CNPJ pode repetir");
+  // Um Técnico antigo não manda os campos novos: eles não podem sumir.
+  await adm("usuario", { nome: "Nina", usuario: "nina", senha: SENHA, perfil: await perfil("Técnico") });
+  const nina = (await entrarTec({ usuario: "nina", senha: SENHA })).j.token;
+  assert.equal((await tecnico("empresa", { id: e.id, nome: "Com CNPJ", observacao: "nova" }, nina)).s, 200);
+  assert.deepEqual([(await dela("Com CNPJ")).cnpj, (await dela("Com CNPJ")).servidor], ["11.222.333/0001-81", "SRV-LOJA"]);
+  assert.equal((await tec(nina)).j.empresas.find((x) => x.id === e.id).cnpj, "11.222.333/0001-81");
+  assert.equal((await tecnico("empresa", { id: e.id, nome: "Com CNPJ", cnpj: "12.abc.345/01de-35", servidor: "" }, nina)).s, 200);
+  assert.deepEqual([(await dela("Com CNPJ")).cnpj, (await dela("Com CNPJ")).servidor], ["12.ABC.345/01DE-35", ""]);
+});

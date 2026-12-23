@@ -98,7 +98,7 @@ const _consulta = DadosTecnico(
 const _cheio = DadosTecnico(
     tecnico: 'Lucas Mendes',
     podeEditar: true,
-    empresas: [Empresa(1, 'Clínica Modelo', 'Contato: recepção'), Empresa(3, 'Mercado Teste'), Empresa(2, 'Padaria Exemplo')],
+    empresas: [Empresa(1, 'Clínica Modelo', 'Contato: recepção', '11.222.333/0001-81', 'SRV-CLINICA'), Empresa(3, 'Mercado Teste'), Empresa(2, 'Padaria Exemplo')],
     pcs: _pcs,
     recentes: ['849210394'],
     favoritos: {'402881910'},
@@ -438,6 +438,39 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('EMPRESAS').evaluate().length, titulos - 1);
     expect(find.text('Financeiro 04'), findsWidgets);
+  });
+
+  testWidgets('a empresa tem CNPJ e servidor, e a busca acha pelos dois', (t) async {
+    await abrir(t, const Size(1320, 792), TelaTecnico(dados: _cheio, acoes: _acoesTecnico));
+    for (final x in ['11222333', '11.222.333/0001', 'srv-clinica']) {
+      await t.enterText(find.byType(TextField), x);
+      await t.pumpAndSettle();
+      expect(find.text('Financeiro 04'), findsWidgets, reason: x);
+      expect(find.text('Padaria Exemplo'), findsOneWidget, reason: '$x: só no menu');
+    }
+    Map<String, String>? salvo;
+    await t.pumpWidget(MaterialApp(
+        home: Builder(
+            builder: (c) => TextButton(
+                onPressed: () => abrirJanela<void>(
+                    c,
+                    'Editar empresa',
+                    (_) => EditarEmpresa(
+                        empresa: _cheio.empresas.first,
+                        aoSalvar: (d) async {
+                          final primeira = salvo == null;
+                          salvo = d;
+                          return primeira ? 'CNPJ inválido. Confira os números ou deixe em branco.' : null;
+                        })),
+                child: const Text('abrir')))));
+    await t.tap(find.text('abrir'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Salvar'));
+    await t.pumpAndSettle();
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('fotos/tecnico-empresa.png'));
+    await t.tap(find.text('Salvar'));
+    await t.pumpAndSettle();
+    expect(salvo, {'nome': 'Clínica Modelo', 'cnpj': '11.222.333/0001-81', 'servidor': 'SRV-CLINICA', 'observacao': 'Contato: recepção'});
   });
 
   testWidgets('no Cliente, o teclado não para na caixa de marcar, que não responde', (t) async {

@@ -106,6 +106,16 @@ PRAGMA user_version=7;
 COMMIT;
 ";
 
+/// Beta 0.13.0. CNPJ (14 letras e números, sem pontos) e servidor da empresa, para a busca.
+const CNPJ: &str = "
+BEGIN;
+ALTER TABLE empresas ADD COLUMN cnpj TEXT NOT NULL DEFAULT '';
+ALTER TABLE empresas ADD COLUMN servidor TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX empresas_cnpj ON empresas(cnpj) WHERE cnpj<>'';
+PRAGMA user_version=8;
+COMMIT;
+";
+
 /// O cadastro, o histórico e as conexões do computador passam para o ID novo.
 pub fn trocar_id(c: &Connection, de: &str, para: &str) -> Result<()> {
     let x = c.unchecked_transaction()?;
@@ -127,6 +137,7 @@ pub fn abrir(caminho: &str) -> Result<Connection> {
     if versao < 5 { c.execute_batch(LIBERADAS)?; }
     if versao < 6 { c.execute_batch(CADASTRO)?; }
     if versao < 7 { c.execute_batch(EXCLUIDOS)?; }
+    if versao < 8 { c.execute_batch(CNPJ)?; }
     // O painel fechou no meio de um pedido: a memória dele se perdeu.
     c.execute("UPDATE acoes SET fim=inicio, resultado='Sem resposta: o painel foi reiniciado.' WHERE fim IS NULL", [])?;
     Ok(c)

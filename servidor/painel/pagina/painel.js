@@ -141,6 +141,7 @@ function desenhar() {
   if (aba && !abas.includes(aba)) { aba = null; history.replaceState(null, "", "#empresas"); }
   trocar($("#menu"), `<span class="px-md py-xs rotulo hidden lg:block">Controle central</span>` + MENU.map(([k, nome, icone]) => `
     <a href="#${k}" ${k === pagina ? 'aria-current="page"' : ""} class="flex items-center gap-md px-md py-sm rounded text-label-lg whitespace-nowrap ${k === pagina ? "bg-surface-container text-primary border border-outline-variant" : "border border-transparent text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"}">${icone}<span>${nome}</span></a>`).join(""));
+  $("#busca").placeholder = pagina === "empresas" && !aba ? "Buscar empresa, CNPJ, servidor ou computador..." : "Buscar máquina, empresa, CNPJ, IP ou ID...";
   trocar($("#miolo"), ({ geral, empresas, tecnicos, perfis, historico: telaHistorico })[pagina]());
 }
 /** Só mexe na página quando o conteúdo muda, e mantém o foco e a rolagem de quem está usando. */
@@ -200,7 +201,7 @@ function listaPcs(todos, nada) {
   if (!todos.length) return vazio(...nada);
   const FILTROS = [["todos", "Todos", () => true], ["ligados", "Online", (c) => c.ligado], ["sessao", "Em sessão", (c) => c.tecnico !== null], ["novos", "Sem empresa", (c) => !c.empresa], ["desligados", "Offline", (c) => !c.ligado]].filter((f) => !(aba && f[0] === "novos"));
   const lista = todos.filter(FILTROS.find((f) => f[0] === filtro)[2])
-    .filter((c) => casa(nomePc(c), c.nome, c.id, idBonito(c.id), c.ip, c.usuario, c.tecnico ?? "", empresaDe(c)?.nome ?? ""));
+    .filter((c) => casa(nomePc(c), c.nome, c.id, idBonito(c.id), c.ip, c.usuario, c.tecnico ?? "", ...(aba ? [] : buscaDe(empresaDe(c)))));
   if (!lista.some((c) => c.id === escolhido)) escolhido = lista[0]?.id ?? null;
   return `
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-xl items-start">
@@ -324,14 +325,18 @@ function linhaDeAbas() {
   return `<nav aria-label="Empresas abertas" class="-mt-xl -mx-xl flex overflow-x-auto bg-surface-container-low border-b border-outline-variant">
     ${uma("#empresas", "Todas as empresas", !aba)}${abas.map((id) => d.empresas.find((e) => e.id === id)).filter(Boolean).map((e) => uma(`#empresas/${e.id}`, `${e.nome} (${pcsDe(e).length})`, aba === e.id, e.id)).join("")}</nav>`;
 }
+const soTexto = (cnpj) => cnpj.replace(/[^0-9A-Z]/gi, "");
+/** Por onde se acha uma empresa. O CNPJ vale com ou sem pontos. */
+const buscaDe = (e) => (e ? [e.nome, e.cnpj, soTexto(e.cnpj), e.servidor, e.observacao] : []);
+const dadosDe = (e) => [e.cnpj && `CNPJ ${esc(e.cnpj)}`, e.servidor && `Servidor ${esc(e.servidor)}`].filter(Boolean).join(" · ");
 function empresas() {
   const e = d.empresas.find((x) => x.id === aba);
   if (e) {
     const botao = `<button type="button" data-acao="juntar" data-id="${e.id}" class="bt-1">${ic("add_circle")}Adicionar computadores</button>`;
-    return linhaDeAbas() + topo(esc(e.nome), [contagem(pcsDe(e)), esc(e.observacao)].filter(Boolean).join(" · "), `
+    return linhaDeAbas() + topo(esc(e.nome), [contagem(pcsDe(e)), dadosDe(e), esc(e.observacao)].filter(Boolean).join(" · "), `
       <button type="button" data-acao="editar-empresa" data-id="${e.id}" class="bt-2">${ic("edit")}Editar empresa</button>${botao}`) + listaPcs(pcsDe(e), ["Esta empresa ainda não tem computadores."]);
   }
-  const lista = d.empresas.filter((x) => casa(x.nome, x.observacao));
+  const lista = d.empresas.filter((x) => casa(...buscaDe(x), ...pcsDe(x).flatMap((c) => [nomePc(c), c.nome, c.id, idBonito(c.id), c.ip])));
   const botao = `<button type="button" data-acao="nova-empresa" class="bt-1">${ic("add_circle")}Nova empresa</button>`;
   return (d.empresas.length ? linhaDeAbas() : "") + topo("Empresas", "Abra uma empresa para ver os computadores dela. A mesma lista aparece no MixRemote Técnico.", d.empresas.length ? botao : "") + (lista.length ? `
     <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-lg">${lista.map((x) => `
@@ -339,6 +344,7 @@ function empresas() {
         <a href="#empresas/${x.id}" class="flex items-center gap-md group"><span class="text-primary flex">${ic("domain")}</span>
           <span class="flex-1 min-w-0 flex flex-col"><span class="text-title-md truncate group-hover:text-primary">${esc(x.nome)}</span><span class="text-body-sm text-on-surface-variant">${contagem(pcsDe(x))}</span></span>
           <span class="text-on-surface-variant flex">${ic("chevron_right")}</span></a>
+        ${dadosDe(x) ? `<p class="text-body-sm break-words">${dadosDe(x)}</p>` : ""}
         ${x.observacao ? `<p class="text-body-sm text-on-surface-variant break-words">${esc(x.observacao)}</p>` : ""}
         <footer class="mt-auto flex justify-end gap-sm"><button type="button" id="ee-${x.id}" data-acao="editar-empresa" data-id="${x.id}" class="bt-p border border-outline-variant hover:bg-surface-container-low">Editar</button>
           <button type="button" data-acao="apagar-empresa" data-id="${x.id}" class="bt-p text-error hover:bg-error-container">Apagar</button></footer>
@@ -399,7 +405,8 @@ function abrir(titulo, corpo, envio, botao, perigo) {
 const oculto = (id) => `<input type="hidden" name="id" value="${esc(id)}">`;
 const texto = (t) => `<p class="break-words text-body-md text-on-surface-variant">${t}</p>`;
 function janelaEmpresa(e) {
-  abrir(e ? "Editar empresa" : "Nova empresa", (e ? oculto(e.id) : "") + campo("nome", "Nome da empresa", e?.nome, 'required maxlength="80"') + campo("observacao", "Observação (opcional)", e?.observacao, 'maxlength="400"'), "empresa", "Salvar");
+  abrir(e ? "Editar empresa" : "Nova empresa", (e ? oculto(e.id) : "") + campo("nome", "Nome da empresa", e?.nome, 'required maxlength="80"') + campo("cnpj", "CNPJ (opcional)", e?.cnpj, 'maxlength="24" autocomplete="off" placeholder="00.000.000/0000-00"')
+    + campo("servidor", "Servidor (opcional)", e?.servidor, 'maxlength="80" autocomplete="off" placeholder="Ex.: SRV-LOJA ou 192.168.0.10"', "Nome ou IP do servidor da empresa. Serve para achar a empresa na busca.") + campo("observacao", "Observação (opcional)", e?.observacao, 'maxlength="400"'), "empresa", "Salvar");
 }
 function janelaComputador(c) {
   abrir(c ? "Nome e empresa" : "Adicionar pelo ID", (c ? oculto(c.id) : campo("id", "ID do computador", "", 'required inputmode="numeric"', "É o número grande que aparece no MixRemote Cliente.") + '<input type="hidden" name="novo" value="1">')

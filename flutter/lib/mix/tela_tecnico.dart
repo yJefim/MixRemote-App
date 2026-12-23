@@ -8,8 +8,12 @@ enum Estado { online, sessao, offline, aguardando }
 
 class Empresa {
   final int id;
-  final String nome, observacao;
-  const Empresa(this.id, this.nome, [this.observacao = '']);
+  final String nome, observacao, cnpj, servidor;
+  const Empresa(this.id, this.nome, [this.observacao = '', this.cnpj = '', this.servidor = '']);
+
+  /// Por onde a busca acha a empresa. O CNPJ vale com ou sem pontos.
+  bool casa(String termo) => [nome, cnpj, cnpj.replaceAll(RegExp('[^0-9A-Za-z]'), ''), servidor, observacao]
+      .any((x) => x.toLowerCase().contains(termo));
 }
 
 class Pc {
@@ -240,7 +244,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
                           if (d.podeConectar && RegExp(r'^\d{7,}$').hasMatch(id)) a.conectar(id);
                         },
                         decoration: campo(
-                            largura >= 1000 ? 'Buscar máquina, empresa, IP ou ID...' : 'Buscar...',
+                            largura >= 1000 ? 'Buscar máquina, empresa, CNPJ, servidor, IP ou ID...' : 'Buscar...',
                             antes: const Icon(Icons.search, size: 19, color: Mix.suave)))))),
         const SizedBox(width: 24),
         BotaoIcone(Icons.settings_outlined, 'Configurações', aoClicar: a.configurar),
@@ -431,7 +435,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
 
   /// Um cartão por empresa. Clicar abre a aba dela.
   Widget _cartoesDeEmpresa(String termo) {
-    final lista = d.empresas.where((e) => e.nome.toLowerCase().contains(termo)).toList();
+    final lista = d.empresas.where((e) => e.casa(termo)).toList();
     return LayoutBuilder(builder: (_, t) {
       final colunas = (t.maxWidth / 250).floor().clamp(1, 5);
       final w = (t.maxWidth - 16 * (colunas - 1)) / colunas;
@@ -472,12 +476,14 @@ class _TelaTecnicoState extends State<TelaTecnico> {
   Widget _miolo(bool largo) {
     final base = _doMenu(menu);
     final termo = busca.trim().toLowerCase();
+    final achadas = {for (final e in d.empresas) if (e.casa(termo)) e.id};
     final lista = base
         .where((p) => _passa(p, filtro))
         .where((p) =>
             termo.isEmpty ||
             [p.nome, p.id, idBonito(p.id), p.ip, p.usuario, p.empresaNome, p.tecnico ?? '']
-                .any((x) => x.toLowerCase().contains(termo)))
+                .any((x) => x.toLowerCase().contains(termo)) ||
+            (!menu.startsWith('e') && achadas.contains(p.empresa)))
         .toList();
     final pc = lista.where((p) => p.id == escolhido).firstOrNull ?? lista.firstOrNull;
     final empresa = d.empresas.where((e) => 'e${e.id}' == menu).firstOrNull;
@@ -487,7 +493,11 @@ class _TelaTecnicoState extends State<TelaTecnico> {
       'favoritos' => ('Favoritos', 'Os computadores que você marcou com a estrela.'),
       _ => (
           empresa!.nome,
-          [_contagem(base), if (empresa.observacao.isNotEmpty) empresa.observacao].join(' · ')
+          [
+            _contagem(base),
+            if (empresa.cnpj.isNotEmpty) 'CNPJ ${empresa.cnpj}',
+            if (empresa.servidor.isNotEmpty) 'Servidor ${empresa.servidor}',
+            if (empresa.observacao.isNotEmpty) empresa.observacao].join(' · ')
         ),
     };
     final computadores = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -524,7 +534,7 @@ class _TelaTecnicoState extends State<TelaTecnico> {
         _indicadores(),
         const SizedBox(height: 24),
         if (d.empresas.isNotEmpty) ...[
-          if (d.empresas.any((e) => e.nome.toLowerCase().contains(termo))) ...[
+          if (d.empresas.any((e) => e.casa(termo))) ...[
             const Rotulo('Empresas'),
             const SizedBox(height: 12),
             _cartoesDeEmpresa(termo),
